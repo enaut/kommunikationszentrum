@@ -484,13 +484,11 @@ pub fn attempt_refresh(
 
 /// Initiate OAuth authorization code redirect.
 pub fn initiate_login(client: &OpenIdClient, cfg: &OAuthConfig) {
-    let mut auth_req = client
-        .authorize_url(
-            AuthenticationFlow::<CoreResponseType>::AuthorizationCode,
-            CsrfToken::new_random,
-            Nonce::new_random,
-        )
-        .add_scope(Scope::new("openid".into()));
+    let mut auth_req = client.authorize_url(
+        AuthenticationFlow::<CoreResponseType>::AuthorizationCode,
+        CsrfToken::new_random,
+        Nonce::new_random,
+    );
     for sc in cfg.scope.split_whitespace() {
         if sc != "openid" {
             auth_req = auth_req.add_scope(Scope::new(sc.into()));
