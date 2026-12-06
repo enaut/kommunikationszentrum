@@ -364,7 +364,7 @@ pub(crate) fn do_subscribe_to_matching_active_topics(
         match matches.as_slice() {
             [] => {}
             [topic] => {
-                do_add_subscription(
+                let subscription = do_add_subscription(
                     ctx,
                     subscriber_account_id,
                     account_email_id,
@@ -372,10 +372,17 @@ pub(crate) fn do_subscribe_to_matching_active_topics(
                     SubscriptionStatus::AutomaticallySubscribed,
                     false,
                 )?;
-                info!(
-                    "Added automatic subscription for account {} from Nextcloud group '{}' to topic '{}'",
-                    subscriber_account_id, group_name, topic.email_address
-                );
+                if subscription.status == SubscriptionStatus::AutomaticallySubscribed {
+                    info!(
+                        "Account {} is automatically subscribed from Nextcloud group '{}' to topic '{}'",
+                        subscriber_account_id, group_name, topic.email_address
+                    );
+                } else {
+                    info!(
+                        "Preserved existing subscription status {:?} for account {} from Nextcloud group '{}' to topic '{}'",
+                        subscription.status, subscriber_account_id, group_name, topic.email_address
+                    );
+                }
             }
             _ => {
                 let addresses: Vec<&str> = matches
