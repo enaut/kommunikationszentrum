@@ -63,6 +63,7 @@ pub fn jmap_method_result_by_name<'a>(
 fn topic_app_password_permissions() -> serde_json::Value {
     serde_json::json!({
         "authenticate": true,
+        "emailSend": true,
         "jmapEmailGet": true,
         "jmapIdentityGet": true,
         "jmapMailboxQuery": true,
@@ -403,6 +404,7 @@ mod tests {
             topic_app_password_permissions(),
             serde_json::json!({
                 "authenticate": true,
+                "emailSend": true,
                 "jmapEmailGet": true,
                 "jmapIdentityGet": true,
                 "jmapMailboxQuery": true,
