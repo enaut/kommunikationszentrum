@@ -142,6 +142,8 @@ Clients subscribe to the view name (e.g. `visible_accounts`), not the raw table 
 
 Outbound delivery is owned by the scheduled JMAP pipeline in `server/src/services/sender/`. `mail_ingress` records accepted inbound messages; the scheduled dispatcher fans them out into durable per-recipient JMAP rows and records delivery events. Reducers perform state transitions, and JMAP HTTP requests run through the SpacetimeDB procedure API outside transactions.
 
+For new list deliveries, the composer preserves a valid inbound `Message-ID` across subscriber copies, including cross-posts. If the inbound ID is missing or invalid, it derives a stable fallback from the canonical `MailMessage` ID. Valid `In-Reply-To` and `References` headers are preserved as well; invalid threading headers are omitted, and the composer does not infer threads from subjects. Per-recipient delivery correlation remains separate from the shared message ID. Existing delivered messages are not rewritten.
+
 Legacy SMTP queue tables and the `migrate_pending_legacy_deliveries` procedure remain for migration and reconciliation. Keep legacy rows intact until they are migrated or reconciled; do not reset production data as part of routine schema publication.
 
 ---

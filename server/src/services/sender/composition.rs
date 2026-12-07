@@ -63,7 +63,8 @@ pub(super) fn compose_mail(
     if !valid_address(from) || !valid_address(recipient) {
         return Err("The sender or recipient address is not a valid mailbox address".to_string());
     }
-    let (mime_headers, mime_body) = prepare_mime_entity(headers_raw, body_raw)?;
+    let (mime_headers, mime_body, in_reply_to, references) =
+        prepare_mime_entity(headers_raw, body_raw)?;
     let subject = list_subject(topic_name, subject);
     let from_name = safe_header(topic_name).trim().to_string();
     let mut builder = MessageBuilder::new()
@@ -98,6 +99,12 @@ pub(super) fn compose_mail(
     } else {
         builder.header("Date", Date::new(date_timestamp_seconds))
     };
+    if let Some(in_reply_to) = in_reply_to {
+        builder = builder.header("In-Reply-To", Raw::new(in_reply_to));
+    }
+    if let Some(references) = references {
+        builder = builder.header("References", Raw::new(references));
+    }
 
     // mail-builder owns address/header formatting; the existing MIME entity is
     // appended byte-for-byte after its top-level MIME headers are restored.
@@ -121,6 +128,83 @@ pub(super) fn compose_mail(
     let mut bytes = output.into_bytes();
     bytes.extend_from_slice(&mime_body);
     Ok(bytes)
+}
+
+pub(super) fn message_id_for_source(
+    inbound_message_id: Option<&str>,
+    mail_message_id: u64,
+    domain: &str,
+) -> String {
+    if let Some(message_id) = inbound_message_id.filter(|value| valid_message_id(value)) {
+        return message_id.trim().to_string();
+    }
+
+    let domain = if valid_message_id_domain(domain) {
+        domain
+    } else {
+        "localhost"
+    };
+    let hash = blake3::hash(format!("mail-message:{mail_message_id}").as_bytes()).to_hex();
+    format!("<{hash}@{domain}>")
+}
+
+fn valid_message_id(value: &str) -> bool {
+    let Some(value) = value
+        .trim()
+        .strip_prefix('<')
+        .and_then(|value| value.strip_suffix('>'))
+    else {
+        return false;
+    };
+    let Some((left, right)) = value.split_once('@') else {
+        return false;
+    };
+    valid_dot_atom(left)
+        && (valid_dot_atom(right)
+            || (right.starts_with('[')
+                && right.ends_with(']')
+                && right.len() > 2
+                && right[1..right.len() - 1]
+                    .bytes()
+                    .all(|byte| (33..=90).contains(&byte) || (94..=126).contains(&byte))))
+}
+
+fn valid_dot_atom(value: &str) -> bool {
+    !value.is_empty()
+        && value.split('.').all(|atom| {
+            !atom.is_empty()
+                && atom.bytes().all(|byte| {
+                    byte.is_ascii_alphanumeric() || b"!#$%&'*+-/=?^_`{|}~".contains(&byte)
+                })
+        })
+}
+
+fn valid_message_id_domain(domain: &str) -> bool {
+    !domain.is_empty()
+        && domain.len() <= 253
+        && domain.split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && label
+                    .as_bytes()
+                    .first()
+                    .is_some_and(u8::is_ascii_alphanumeric)
+                && label
+                    .as_bytes()
+                    .last()
+                    .is_some_and(u8::is_ascii_alphanumeric)
+                && label
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+        })
+}
+
+fn normalize_message_id_list(value: &str) -> Option<String> {
+    let ids: Vec<&str> = value.split_ascii_whitespace().collect();
+    if ids.is_empty() || ids.iter().any(|id| !valid_message_id(id)) {
+        return None;
+    }
+    Some(ids.join(" "))
 }
 
 fn valid_address(value: &str) -> bool {
@@ -219,7 +303,10 @@ fn clean_unsubscribe_content(value: &str) -> String {
     token_re().replace_all(&without_urls, "").into_owned()
 }
 
-fn prepare_mime_entity(headers_raw: &str, body_raw: &str) -> Result<(String, Vec<u8>), String> {
+fn prepare_mime_entity(
+    headers_raw: &str,
+    body_raw: &str,
+) -> Result<(String, Vec<u8>, Option<String>, Option<String>), String> {
     let original_headers: Vec<(String, String)> = if headers_raw.trim().is_empty() {
         Vec::new()
     } else {
@@ -229,8 +316,22 @@ fn prepare_mime_entity(headers_raw: &str, body_raw: &str) -> Result<(String, Vec
     let mut entity = String::new();
     let mut has_content_type = false;
     let mut has_mime_version = false;
+    let mut in_reply_to = None;
+    let mut references = None;
+    let mut saw_in_reply_to = false;
+    let mut saw_references = false;
     for (name, value) in original_headers {
         let lower_name = name.to_ascii_lowercase();
+        if lower_name == "in-reply-to" && !saw_in_reply_to {
+            in_reply_to = normalize_message_id_list(&value);
+            saw_in_reply_to = true;
+            continue;
+        }
+        if lower_name == "references" && !saw_references {
+            references = normalize_message_id_list(&value);
+            saw_references = true;
+            continue;
+        }
         if lower_name == "mime-version" || lower_name.starts_with("content-") {
             if lower_name == "content-type" {
                 has_content_type = true;
@@ -323,7 +424,12 @@ fn prepare_mime_entity(headers_raw: &str, body_raw: &str) -> Result<(String, Vec
     let (mime_headers, mime_body) = entity
         .split_once("\r\n\r\n")
         .ok_or_else(|| "Prepared MIME entity has no header/body separator".to_string())?;
-    Ok((mime_headers.to_string(), mime_body.as_bytes().to_vec()))
+    Ok((
+        mime_headers.to_string(),
+        mime_body.as_bytes().to_vec(),
+        in_reply_to,
+        references,
+    ))
 }
 
 fn rewrite_mime_part_headers(
@@ -468,6 +574,87 @@ fn strip_generated_mime_headers(headers: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preserves_valid_inbound_message_ids_and_generates_stable_fallbacks() {
+        assert_eq!(
+            message_id_for_source(Some(" <original@example.org> "), 12, "list.example.org"),
+            "<original@example.org>"
+        );
+
+        let first = message_id_for_source(None, 12, "list.example.org");
+        let retry = message_id_for_source(Some("not a message id"), 12, "list.example.org");
+        assert_eq!(first, retry);
+        assert_ne!(first, message_id_for_source(None, 13, "list.example.org"));
+        assert!(first.ends_with("@list.example.org>"));
+        assert!(
+            message_id_for_source(None, 12, "bad domain\r\nBcc: victim@example.org")
+                .ends_with("@localhost>")
+        );
+    }
+
+    #[test]
+    fn preserves_valid_threading_headers_on_list_deliveries() {
+        let headers = serde_json::json!([
+            ["In-Reply-To", "<parent@example.org>"],
+            ["References", "<root@example.org> <parent@example.org>"]
+        ])
+        .to_string();
+        let composed = compose_mail(
+            "list@example.org",
+            "member@example.org",
+            "List",
+            "Re: Topic",
+            "<reply@example.org>",
+            "delivery-1",
+            "",
+            &headers,
+            "Hello\r\n",
+            None,
+            1_700_000_000,
+        )
+        .unwrap();
+        let message = String::from_utf8(composed).unwrap();
+
+        assert!(message.contains("Message-ID: <reply@example.org>"));
+        assert!(message.contains("In-Reply-To: <parent@example.org>"));
+        assert!(message.contains("References: <root@example.org> <parent@example.org>"));
+    }
+
+    #[test]
+    fn omits_invalid_threading_headers_instead_of_guessing_from_subject() {
+        let headers = serde_json::json!([
+            [
+                "In-Reply-To",
+                "<parent@example.org>\r\nBcc: victim@example.org"
+            ],
+            ["References", "a matching subject is not a message id"]
+        ])
+        .to_string();
+        let composed = compose_mail(
+            "list@example.org",
+            "member@example.org",
+            "List",
+            "Re: Existing subject",
+            "<new-root@example.org>",
+            "delivery-1",
+            "",
+            &headers,
+            "Hello\r\n",
+            None,
+            1_700_000_000,
+        )
+        .unwrap();
+        let headers = String::from_utf8(composed)
+            .unwrap()
+            .split("\r\n\r\n")
+            .next()
+            .unwrap()
+            .to_string();
+
+        assert!(!headers.contains("In-Reply-To:"));
+        assert!(!headers.contains("References:"));
+    }
 
     #[test]
     fn strips_old_unsubscribe_tokens_without_losing_multipart_attachments() {
