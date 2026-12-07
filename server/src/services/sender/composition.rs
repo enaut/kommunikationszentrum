@@ -9,6 +9,43 @@ use mail_parser::{MessageParser, PartKind};
 use regex::Regex;
 
 const DELIVERY_HEADER: &str = "X-SolaWi-Delivery-ID";
+const REPLY_SUBJECT_PREFIXES: &[&str] = &[
+    "re",
+    "aw",
+    "antwort",
+    "antw",
+    "sv",
+    "svar",
+    "vs",
+    "vastaus",
+    "odp",
+    "odg",
+    "ynt",
+    "rep",
+    "rép",
+    "r",
+    "回复",
+    "答复",
+    "ответ",
+];
+const FORWARD_SUBJECT_PREFIXES: &[&str] = &[
+    "fwd",
+    "fw",
+    "forward",
+    "wg",
+    "weitergeleitet",
+    "weiterleitung",
+    "tr",
+    "enc",
+    "rv",
+    "inoltro",
+    "i",
+    "vb",
+    "videresendt",
+    "doorst",
+    "pd",
+    "ilt",
+];
 
 pub(super) fn compose_mail(
     from: &str,
@@ -97,14 +134,56 @@ fn valid_address(value: &str) -> bool {
 }
 
 fn list_subject(topic_name: &str, subject: &str) -> String {
-    let prefix = format!("[{topic_name}]: ");
-    if subject
-        .to_ascii_lowercase()
-        .starts_with(&prefix.to_ascii_lowercase())
-    {
-        subject.to_string()
+    let topic_prefix = format!("[{topic_name}]: ");
+    let mut remainder = subject;
+    let mut has_forward_prefix = false;
+    let mut has_reply_prefix = false;
+
+    loop {
+        if let Some(stripped) = strip_prefix_ignore_ascii_case(remainder, &topic_prefix) {
+            remainder = stripped.trim_start();
+            continue;
+        }
+        if let Some((_, stripped)) = strip_subject_marker(remainder, FORWARD_SUBJECT_PREFIXES) {
+            has_forward_prefix = true;
+            remainder = stripped.trim_start();
+            continue;
+        }
+        if let Some((_, stripped)) = strip_subject_marker(remainder, REPLY_SUBJECT_PREFIXES) {
+            has_reply_prefix = true;
+            remainder = stripped.trim_start();
+            continue;
+        }
+        break;
+    }
+
+    let mut normalized = String::new();
+    if has_forward_prefix {
+        normalized.push_str("Fwd: ");
+    }
+    if has_reply_prefix {
+        normalized.push_str("Re: ");
+    }
+    normalized.push_str(&topic_prefix);
+    normalized.push_str(remainder);
+    normalized
+}
+
+fn strip_prefix_ignore_ascii_case<'a>(value: &'a str, prefix: &str) -> Option<&'a str> {
+    value
+        .get(..prefix.len())
+        .filter(|candidate| candidate.eq_ignore_ascii_case(prefix))
+        .map(|_| &value[prefix.len()..])
+}
+
+fn strip_subject_marker<'a>(value: &'a str, known_prefixes: &[&str]) -> Option<(&'a str, &'a str)> {
+    let colon = value.find(':')?;
+    let marker = &value[..=colon];
+    let name = value[..colon].trim_end_matches('.').to_lowercase();
+    if known_prefixes.contains(&name.as_str()) {
+        Some((marker, &value[colon + 1..]))
     } else {
-        format!("{prefix}{subject}")
+        None
     }
 }
 
@@ -418,6 +497,90 @@ mod tests {
         assert!(String::from_utf8_lossy(&composed).contains("X-SolaWi-Delivery-ID: delivery-1"));
         assert!(parsed.attachments().next().is_some());
         assert!(!String::from_utf8_lossy(&composed).contains(token));
+    }
+
+    #[test]
+    fn removes_repeated_topic_prefixes_after_reply_prefixes() {
+        let composed = compose_mail(
+            "it-ag@example.org",
+            "member@example.org",
+            "IT AG",
+            "[IT AG]: Re: [IT AG]: Testmail an die Liste",
+            "<id@example.org>",
+            "delivery-1",
+            "",
+            "[]",
+            "Hello\r\n",
+            None,
+            1_700_000_000,
+        )
+        .unwrap();
+        let parsed = MessageParser::default().parse(&composed).unwrap();
+
+        assert_eq!(parsed.subject(), Some("Re: [IT AG]: Testmail an die Liste"));
+    }
+
+    #[test]
+    fn keeps_only_one_reply_marker_when_composing_list_subject() {
+        let composed = compose_mail(
+            "it-ag@example.org",
+            "member@example.org",
+            "IT AG",
+            "[IT AG]: Re: RE: AW: [IT AG]: Testmail an die Liste",
+            "<id@example.org>",
+            "delivery-1",
+            "",
+            "[]",
+            "Hello\r\n",
+            None,
+            1_700_000_000,
+        )
+        .unwrap();
+        let parsed = MessageParser::default().parse(&composed).unwrap();
+
+        assert_eq!(parsed.subject(), Some("Re: [IT AG]: Testmail an die Liste"));
+    }
+
+    #[test]
+    fn orders_and_deduplicates_forward_and_reply_prefixes() {
+        let composed = compose_mail(
+            "it-ag@example.org",
+            "member@example.org",
+            "IT AG",
+            "FW: Fwd: AW: Re: [IT AG]: Fwd: Testmail an die Liste",
+            "<id@example.org>",
+            "delivery-1",
+            "",
+            "[]",
+            "Hello\r\n",
+            None,
+            1_700_000_000,
+        )
+        .unwrap();
+        let parsed = MessageParser::default().parse(&composed).unwrap();
+
+        assert_eq!(
+            parsed.subject(),
+            Some("Fwd: Re: [IT AG]: Testmail an die Liste")
+        );
+    }
+
+    #[test]
+    fn recognizes_common_localized_reply_and_forward_prefixes() {
+        for marker in ["Antwort:", "Antw.:", "Sv:", "Odp:", "Ynt:", "Rép:"] {
+            assert_eq!(
+                list_subject("IT AG", &format!("{marker} Re: [IT AG]: Thema")),
+                "Re: [IT AG]: Thema",
+                "reply marker {marker} should be recognized"
+            );
+        }
+        for marker in ["Weitergeleitet:", "TR:", "Enc:", "RV:", "Inoltro:"] {
+            assert_eq!(
+                list_subject("IT AG", &format!("{marker} Fwd: [IT AG]: Thema")),
+                "Fwd: [IT AG]: Thema",
+                "forward marker {marker} should be recognized"
+            );
+        }
     }
 
     #[test]
