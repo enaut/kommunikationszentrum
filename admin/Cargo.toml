@@ -12,7 +12,7 @@ dioxus-bootstrap-css = {path = "../../dioxus-bootstrap/crates/dioxus-bootstrap"}
 dioxus-i18n = "0.7.0-alpha.1"
 unic-langid = "0.9"
 futures-util = "0.3"
-spacetimedb-sdk = { version = "2.14.1" }
+spacetimedb-sdk = { version = "2.17.0" }
 stalwart_mta_hook_types = { version = "0.1" }
 hex = "0.4"
 blake3 = "1.8"
@@ -49,7 +49,7 @@ futures-channel = "0.3.34"
 chrono = { version = "0.4", features = ["wasmbind"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-spacetimedb-sdk = { version = "2.14.1", features = [ "browser" ] }
+spacetimedb-sdk = { version = "2.17.0", features = [ "browser" ] }
 console_error_panic_hook = "0.1"
 
 [features]
