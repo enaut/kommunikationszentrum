@@ -5,7 +5,7 @@ use mail_builder::{
     MessageBuilder,
     headers::{date::Date, raw::Raw},
 };
-use mail_parser::{MessageParser, PartKind};
+use mail_parser::{HeaderForm, MessageParser, PartKind};
 use regex::Regex;
 
 const DELIVERY_HEADER: &str = "X-SolaWi-Delivery-ID";
@@ -135,8 +135,10 @@ pub(super) fn message_id_for_source(
     mail_message_id: u64,
     domain: &str,
 ) -> String {
-    if let Some(message_id) = inbound_message_id.filter(|value| valid_message_id(value)) {
-        return message_id.trim().to_string();
+    if let Some(message_ids) = inbound_message_id.and_then(parse_message_id_tokens)
+        && message_ids.len() == 1
+    {
+        return format!("<{}>", message_ids[0]);
     }
 
     let domain = if valid_message_id_domain(domain) {
@@ -148,14 +150,21 @@ pub(super) fn message_id_for_source(
     format!("<{hash}@{domain}>")
 }
 
-fn valid_message_id(value: &str) -> bool {
-    let Some(value) = value
-        .trim()
-        .strip_prefix('<')
-        .and_then(|value| value.strip_suffix('>'))
-    else {
-        return false;
-    };
+// Extract only validated IDs so comments or other surrounding text are never emitted.
+fn parse_message_id_tokens(value: &str) -> Option<Vec<String>> {
+    if !value.contains('<') || !value.contains('>') {
+        return None;
+    }
+    let parsed = HeaderForm::MessageIds.parse(value.as_bytes());
+    let ids = parsed.value().as_text_list()?;
+    let ids: Vec<String> = ids.iter().map(str::to_string).collect();
+    if ids.is_empty() || ids.iter().any(|id| !valid_message_id_token(id)) {
+        return None;
+    }
+    Some(ids)
+}
+
+fn valid_message_id_token(value: &str) -> bool {
     let Some((left, right)) = value.split_once('@') else {
         return false;
     };
@@ -200,11 +209,13 @@ fn valid_message_id_domain(domain: &str) -> bool {
 }
 
 fn normalize_message_id_list(value: &str) -> Option<String> {
-    let ids: Vec<&str> = value.split_ascii_whitespace().collect();
-    if ids.is_empty() || ids.iter().any(|id| !valid_message_id(id)) {
-        return None;
-    }
-    Some(ids.join(" "))
+    let ids = parse_message_id_tokens(value)?;
+    Some(
+        ids.into_iter()
+            .map(|id| format!("<{id}>"))
+            .collect::<Vec<_>>()
+            .join(" "),
+    )
 }
 
 fn valid_address(value: &str) -> bool {
@@ -578,7 +589,11 @@ mod tests {
     #[test]
     fn preserves_valid_inbound_message_ids_and_generates_stable_fallbacks() {
         assert_eq!(
-            message_id_for_source(Some(" <original@example.org> "), 12, "list.example.org"),
+            message_id_for_source(
+                Some(" <original@example.org> (original message) "),
+                12,
+                "list.example.org"
+            ),
             "<original@example.org>"
         );
 
@@ -622,12 +637,63 @@ mod tests {
     }
 
     #[test]
+    fn parses_comments_and_adjacent_message_ids_for_threading() {
+        let headers = serde_json::json!([
+            ["In-Reply-To", "<parent@example.org> (parent)"],
+            ["References", "<root@example.org><parent@example.org>"]
+        ])
+        .to_string();
+        let composed = compose_mail(
+            "list@example.org",
+            "member@example.org",
+            "List",
+            "Re: Topic",
+            "<reply@example.org>",
+            "delivery-1",
+            "",
+            &headers,
+            "Hello\r\n",
+            None,
+            1_700_000_000,
+        )
+        .unwrap();
+        let message = String::from_utf8(composed).unwrap();
+
+        assert!(message.contains("In-Reply-To: <parent@example.org>"));
+        assert!(message.contains("References: <root@example.org> <parent@example.org>"));
+    }
+
+    #[test]
+    fn normalizes_extracted_ids_without_echoing_surrounding_text() {
+        let headers = serde_json::json!([[
+            "In-Reply-To",
+            "<parent@example.org> (parent)\r\nBcc: victim@example.org"
+        ]])
+        .to_string();
+        let composed = compose_mail(
+            "list@example.org",
+            "member@example.org",
+            "List",
+            "Re: Topic",
+            "<reply@example.org>",
+            "delivery-1",
+            "",
+            &headers,
+            "Hello\r\n",
+            None,
+            1_700_000_000,
+        )
+        .unwrap();
+        let message = String::from_utf8(composed).unwrap();
+
+        assert!(message.contains("In-Reply-To: <parent@example.org>"));
+        assert!(!message.contains("Bcc: victim@example.org"));
+    }
+
+    #[test]
     fn omits_invalid_threading_headers_instead_of_guessing_from_subject() {
         let headers = serde_json::json!([
-            [
-                "In-Reply-To",
-                "<parent@example.org>\r\nBcc: victim@example.org"
-            ],
+            ["In-Reply-To", "not a message id"],
             ["References", "a matching subject is not a message id"]
         ])
         .to_string();
