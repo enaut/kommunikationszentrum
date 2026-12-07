@@ -27,7 +27,7 @@ This guide covers everything you need to know to develop and extend the server m
 server/
 ├── .cargo/
 │   └── config.toml        # Sets default target to wasm32-unknown-unknown
-│   └── Cargo.toml             # crate-type = ["cdylib"], spacetimedb = "2.17.0"
+├── Cargo.toml             # crate-type = ["cdylib"], spacetimedb = "2.17.0"
 └── src/
     ├── lib.rs             # Module entry-point, lifecycle reducers
     ├── account.rs         # Account, AdminIdentity, WebhookToken tables + reducers
