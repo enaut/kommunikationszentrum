@@ -24,11 +24,9 @@ pub trait migrate_pending_legacy_deliveries {
     fn migrate_pending_legacy_deliveries_then(
         &self,
 
-        __callback: impl FnOnce(
-            &super::ProcedureEventContext,
-            Result<Result<u32, String>, __sdk::InternalError>,
-        ) + Send
-        + 'static,
+        __callback: impl FnOnce(&super::ProcedureEventContext, Result<Result<u32, String>, __sdk::InternalError>)
+            + Send
+            + 'static,
     );
 }
 
@@ -36,11 +34,9 @@ impl migrate_pending_legacy_deliveries for super::RemoteProcedures {
     fn migrate_pending_legacy_deliveries_then(
         &self,
 
-        __callback: impl FnOnce(
-            &super::ProcedureEventContext,
-            Result<Result<u32, String>, __sdk::InternalError>,
-        ) + Send
-        + 'static,
+        __callback: impl FnOnce(&super::ProcedureEventContext, Result<Result<u32, String>, __sdk::InternalError>)
+            + Send
+            + 'static,
     ) {
         self.imp
             .invoke_procedure_with_callback::<_, Result<u32, String>>(
