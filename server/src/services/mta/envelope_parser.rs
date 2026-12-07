@@ -169,6 +169,13 @@ mod tests {
     }
 
     #[test]
+    fn extracts_empty_list_subject_after_trimming_header_whitespace() {
+        let request = make_test_request(None, None, Some("[IT AG]: "));
+
+        assert_eq!(extract_subject_from_request(&request), "[IT AG]:");
+    }
+
+    #[test]
     fn test_extract_from_header_address() {
         let req1 = make_test_request(
             Some("bounce@relay.example.com"),

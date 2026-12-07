@@ -134,13 +134,14 @@ fn valid_address(value: &str) -> bool {
 }
 
 fn list_subject(topic_name: &str, subject: &str) -> String {
-    let topic_prefix = format!("[{topic_name}]: ");
+    let topic_tag = format!("[{topic_name}]:");
+    let topic_prefix = format!("{topic_tag} ");
     let mut remainder = subject;
     let mut has_forward_prefix = false;
     let mut has_reply_prefix = false;
 
     loop {
-        if let Some(stripped) = strip_prefix_ignore_ascii_case(remainder, &topic_prefix) {
+        if let Some(stripped) = strip_prefix_ignore_ascii_case(remainder, &topic_tag) {
             remainder = stripped.trim_start();
             continue;
         }
@@ -539,6 +540,22 @@ mod tests {
         let parsed = MessageParser::default().parse(&composed).unwrap();
 
         assert_eq!(parsed.subject(), Some("Re: [IT AG]: Testmail an die Liste"));
+    }
+
+    #[test]
+    fn deduplicates_topic_tag_after_inbound_reader_trims_empty_subject() {
+        let empty_subject = list_subject("IT AG", "");
+        let inbound_subject = crate::services::mta::envelope_parser::extract_header(
+            &[("Subject".to_string(), empty_subject)],
+            "subject",
+        )
+        .unwrap();
+
+        assert_eq!(inbound_subject, "[IT AG]:");
+        assert_eq!(
+            list_subject("IT AG", &format!("Re: {inbound_subject}")),
+            "Re: [IT AG]: "
+        );
     }
 
     #[test]
