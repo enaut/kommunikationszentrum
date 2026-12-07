@@ -391,12 +391,12 @@ fn compose_message(
         .ok_or_else(|| DispatchError::permanent("Active unsubscribe token is missing"))?;
 
     let delivery_id = &delivery.delivery_id;
-    let hash = blake3::hash(delivery_id.as_bytes()).to_hex().to_string();
     let domain = ctx
         .env
         .MESSAGE_ID_DOMAIN()
         .unwrap_or_else(|| "localhost".to_string());
-    let message_id = format!("<{hash}@{}>", safe_header(&domain));
+    let message_id =
+        super::composition::message_id_for_source(source.message_id.as_deref(), source.id, &domain);
     let unsubscribe_base = ctx.env.MAIL_UNSUBSCRIBE_BASE_URL().unwrap_or_default();
     let unsubscribe_url = if unsubscribe_base.ends_with('=') {
         format!("{unsubscribe_base}{token}")
