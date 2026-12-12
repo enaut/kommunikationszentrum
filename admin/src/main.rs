@@ -3,6 +3,7 @@ mod config;
 mod i18n;
 pub mod mime_parser;
 mod module_bindings;
+mod module_bindings_extensions;
 mod oauth;
 mod pages;
 mod router;
@@ -12,7 +13,7 @@ use config::AdminConfig;
 use dioxus_bootstrap_css::prelude::*;
 use dioxus_i18n::tid;
 use module_bindings::dioxus::{
-    ConnectionState, use_connection_state, use_spacetimedb_context_provider,
+    ConnectionState, use_connection_error, use_connection_state, use_spacetimedb_context_provider,
 };
 use oauth::{AuthState, UserInfo, use_oauth};
 use router::ActiveView;
@@ -315,10 +316,21 @@ fn AuthenticatedApp(
         use_spacetimedb_context_provider(&uri, &module_name, Some(current_token.read().clone()));
 
     let state = use_connection_state();
+    let connection_error = use_connection_error();
     let register_self_async = module_bindings::dioxus::use_reducer_register_self_async();
+    let mut saw_reconnect = use_signal(|| false);
+    let mut reconnect_notice_dismissed = use_signal(|| false);
     let mut registered = use_signal(|| false);
     let mut is_registering = use_signal(|| false);
     let mut registration_error = use_signal(|| None::<String>);
+
+    use_effect(move || {
+        if matches!(state(), ConnectionState::Reconnecting { .. }) {
+            // Do not retry interrupted reducer calls; their commit status can be unknown.
+            saw_reconnect.set(true);
+            reconnect_notice_dismissed.set(false);
+        }
+    });
 
     let user_info_for_effect = user_info.clone();
     use_effect(move || {
@@ -431,76 +443,125 @@ fn AuthenticatedApp(
         }
     });
 
+    let connection_state = state();
+    let is_reconnecting = matches!(&connection_state, ConnectionState::Reconnecting { .. });
+    let show_workspace = matches!(
+        &connection_state,
+        ConnectionState::Connected(_, _) | ConnectionState::Reconnecting { .. }
+    );
+    let connection_error_message = connection_error();
+    let show_reconnect_notice = *saw_reconnect.read()
+        && matches!(&connection_state, ConnectionState::Connected(_, _))
+        && !*reconnect_notice_dismissed.read();
+    let reconnect_notice_class = if show_reconnect_notice {
+        "container mt-3"
+    } else {
+        "d-none"
+    };
+    let reconnect_overlay_class = if is_reconnecting {
+        "position-fixed top-0 start-0 w-100 h-100 d-flex justify-content-center align-items-center"
+    } else {
+        "d-none"
+    };
+
+    if let ConnectionState::Connected(identity, _) = &connection_state {
+        info!("Connected to SpacetimeDB as: {}", identity);
+    }
+
     rsx! {
-        components::navbar::Navbar {
-            user_info: user_info.clone(),
-            active_view,
-            on_logout,
-            theme: theme.clone(),
-        }
-        if let Some(err) = registration_error.read().as_ref() {
-            Container { class: "mt-3",
-                Alert { color: Color::Danger, class: "d-flex align-items-center justify-content-between",
-                    div { class: "d-flex align-items-center",
-                        Icon { name: "exclamation-triangle", class: "me-2" }
-                        span { {tid!("app-registration-failed", error: err)} }
-                    }
-                    Button {
-                        color: Color::Danger,
-                        size: Size::Sm,
-                        class: "ms-3",
-                        onclick: move |_| registration_error.set(None),
-                        {tid!("app-retry")}
-                    }
+        // Keep this overlay node present in both states so toggling it does not
+        // replace the mounted page subtree that owns SDK subscriptions.
+        div {
+            class: reconnect_overlay_class,
+            style: "z-index: 2000; background-color: rgba(0, 0, 0, 0.35);",
+            role: "status",
+            if is_reconnecting {
+                div { class: "text-center p-4 bg-body rounded shadow",
+                    Spinner { color: Color::Primary, class: "mb-3", {tid!("app-loading")} }
+                    p { class: "mb-0", {tid!("app-connection-reconnecting")} }
                 }
             }
         }
-        {
-            match state() {
-                ConnectionState::Connected(id, _) => {
-                    info!("Connected to SpacetimeDB as: {}", id);
-                    match active_view() {
-                        ActiveView::MySubscriptions => rsx! {
-                            pages::subscriptions::SubscriptionsPage { user_info: user_info.clone(), active_view }
-                        },
-                        ActiveView::Messages => rsx! {
-                            pages::messages::MessagesPage { user_info: user_info.clone() }
-                        },
-                        ActiveView::Topics => rsx! {
-                            pages::topic::TopicsPage {}
-                        },
-                        ActiveView::Members => rsx! {
-                            pages::members::MembersPage { user_info: user_info.clone() }
-                        },
-                        ActiveView::ManagementConfiguration => rsx! {
-                            pages::management::configuration::ManagementConfigurationPage {}
-                        },
-                        ActiveView::ManagementStatus => rsx! {
-                            pages::management::status::ManagementStatusPage { user_info: user_info.clone() }
-                        },
-                        ActiveView::Profile => rsx! {
-                            pages::profile::ProfilePage { user_info: user_info.clone(), theme }
-                        },
+        div {
+            inert: is_reconnecting,
+            components::navbar::Navbar {
+                user_info: user_info.clone(),
+                active_view,
+                on_logout,
+                theme: theme.clone(),
+            }
+            div { class: reconnect_notice_class,
+                Alert { color: Color::Warning, class: "d-flex align-items-center justify-content-between",
+                    span { {tid!("app-connection-restored-warning")} }
+                    Button {
+                        color: Color::Warning,
+                        size: Size::Sm,
+                        class: "ms-3 text-nowrap",
+                        onclick: move |_| reconnect_notice_dismissed.set(true),
+                        {tid!("app-dismiss-connection-warning")}
                     }
                 }
-                ConnectionState::Connecting | ConnectionState::Reconnecting { .. } => {
-                    rsx! {
-                        div { class: "d-flex justify-content-center align-items-center mt-5",
-                            div { class: "text-center",
-                                Spinner { color: Color::Primary, class: "mb-3", {tid!("app-loading")} }
-                                p { class: "text-muted", {tid!("app-connection-loading")} }
+            }
+            if let Some(err) = registration_error.read().as_ref() {
+                Container { class: "mt-3",
+                    Alert { color: Color::Danger, class: "d-flex align-items-center justify-content-between",
+                        div { class: "d-flex align-items-center",
+                            Icon { name: "exclamation-triangle", class: "me-2" }
+                            span { {tid!("app-registration-failed", error: err)} }
+                        }
+                        Button {
+                            color: Color::Danger,
+                            size: Size::Sm,
+                            class: "ms-3",
+                            onclick: move |_| registration_error.set(None),
+                            {tid!("app-retry")}
+                        }
+                    }
+                }
+            }
+            if show_workspace {
+                match active_view() {
+                    ActiveView::MySubscriptions => rsx! {
+                        pages::subscriptions::SubscriptionsPage { user_info: user_info.clone(), active_view }
+                    },
+                    ActiveView::Messages => rsx! {
+                        pages::messages::MessagesPage { user_info: user_info.clone() }
+                    },
+                    ActiveView::Topics => rsx! {
+                        pages::topic::TopicsPage {}
+                    },
+                    ActiveView::Members => rsx! {
+                        pages::members::MembersPage { user_info: user_info.clone() }
+                    },
+                    ActiveView::ManagementConfiguration => rsx! {
+                        pages::management::configuration::ManagementConfigurationPage {}
+                    },
+                    ActiveView::ManagementStatus => rsx! {
+                        pages::management::status::ManagementStatusPage { user_info: user_info.clone() }
+                    },
+                    ActiveView::Profile => rsx! {
+                        pages::profile::ProfilePage { user_info: user_info.clone(), theme }
+                    },
+                }
+            } else if matches!(&connection_state, ConnectionState::Connecting) {
+                div { class: "d-flex justify-content-center align-items-center mt-5",
+                    div { class: "text-center",
+                        Spinner { color: Color::Primary, class: "mb-3", {tid!("app-loading")} }
+                        p { class: "text-muted", {tid!("app-connection-loading")} }
+                    }
+                }
+            } else {
+                Container { class: "mt-5",
+                    Alert { color: Color::Danger, class: "d-flex align-items-center",
+                        Icon { name: "exclamation-circle", class: "me-2" }
+                        div {
+                            {tid!("app-connection-lost")}
+                            if let Some(err) = connection_error_message.as_ref() {
+                                p { class: "small text-break mb-0", "{err}" }
                             }
                         }
                     }
                 }
-                _ => rsx! {
-                    Container { class: "mt-5",
-                        Alert { color: Color::Danger, class: "d-flex align-items-center",
-                            Icon { name: "exclamation-circle", class: "me-2" }
-                            {tid!("app-connection-lost")}
-                        }
-                    }
-                },
             }
         }
     }
