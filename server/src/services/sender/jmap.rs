@@ -11,6 +11,7 @@ use spacetimedb::{
 };
 
 use crate::models::{
+    account::account,
     config::stalwart_config,
     delivery::{mail_delivery_message, system_mail_pending},
     mail_message::mail_message,
@@ -377,6 +378,18 @@ fn compose_message(
     };
     let topic =
         topic.ok_or_else(|| DispatchError::permanent("Mailing-list delivery has no topic"))?;
+    let sender_display_name = source.sender_account_id.and_then(|sender_account_id| {
+        ctx.with_tx(|tx| {
+            tx.db
+                .account()
+                .id()
+                .find(&sender_account_id)
+                .map(|account| account.name)
+        })
+    });
+    let sender_display_name = sender_display_name
+        .as_deref()
+        .filter(|name| !name.trim().is_empty());
     let token = ctx
         .with_tx(|tx| {
             delivery.subscription_id.and_then(|id| {
@@ -421,6 +434,7 @@ fn compose_message(
         &topic.email_address,
         &delivery.recipient_email,
         topic_name,
+        sender_display_name,
         &source.subject,
         &message_id,
         delivery_id,

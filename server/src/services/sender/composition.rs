@@ -51,6 +51,7 @@ pub(super) fn compose_mail(
     from: &str,
     recipient: &str,
     topic_name: &str,
+    from_display_name: Option<&str>,
     subject: &str,
     message_id: &str,
     delivery_id: &str,
@@ -66,7 +67,13 @@ pub(super) fn compose_mail(
     let (mime_headers, mime_body, in_reply_to, references) =
         prepare_mime_entity(headers_raw, body_raw)?;
     let subject = list_subject(topic_name, subject);
-    let from_name = safe_header(topic_name).trim().to_string();
+    let from_name = safe_header(
+        from_display_name
+            .filter(|name| !name.trim().is_empty())
+            .unwrap_or(topic_name),
+    )
+    .trim()
+    .to_string();
     let mut builder = MessageBuilder::new()
         .from((from_name, from.to_string()))
         .to(recipient)
@@ -619,6 +626,7 @@ mod tests {
             "list@example.org",
             "member@example.org",
             "List",
+            None,
             "Re: Topic",
             "<reply@example.org>",
             "delivery-1",
@@ -647,6 +655,7 @@ mod tests {
             "list@example.org",
             "member@example.org",
             "List",
+            None,
             "Re: Topic",
             "<reply@example.org>",
             "delivery-1",
@@ -674,6 +683,7 @@ mod tests {
             "list@example.org",
             "member@example.org",
             "List",
+            None,
             "Re: Topic",
             "<reply@example.org>",
             "delivery-1",
@@ -701,6 +711,7 @@ mod tests {
             "list@example.org",
             "member@example.org",
             "List",
+            None,
             "Re: Existing subject",
             "<new-root@example.org>",
             "delivery-1",
@@ -737,6 +748,7 @@ mod tests {
             "list@example.org",
             "member@example.org",
             "List",
+            None,
             "Subject",
             "<id@example.org>",
             "delivery-1",
@@ -759,6 +771,7 @@ mod tests {
             "it-ag@example.org",
             "member@example.org",
             "IT AG",
+            None,
             "[IT AG]: Re: [IT AG]: Testmail an die Liste",
             "<id@example.org>",
             "delivery-1",
@@ -780,6 +793,7 @@ mod tests {
             "it-ag@example.org",
             "member@example.org",
             "IT AG",
+            None,
             "[IT AG]: Re: RE: AW: [IT AG]: Testmail an die Liste",
             "<id@example.org>",
             "delivery-1",
@@ -817,6 +831,7 @@ mod tests {
             "it-ag@example.org",
             "member@example.org",
             "IT AG",
+            None,
             "FW: Fwd: AW: Re: [IT AG]: Fwd: Testmail an die Liste",
             "<id@example.org>",
             "delivery-1",
@@ -854,11 +869,12 @@ mod tests {
     }
 
     #[test]
-    fn sets_topic_name_as_from_display_name() {
+    fn falls_back_to_topic_name_without_sender_display_name() {
         let composed = compose_mail(
             "schuhlemitmachen@uhle.cloud",
             "member@example.org",
             "SchUhleMitmachen",
+            None,
             "Subject",
             "<id@example.org>",
             "delivery-1",
@@ -877,6 +893,32 @@ mod tests {
     }
 
     #[test]
+    fn uses_sender_display_name_and_keeps_list_address_and_reply_target() {
+        let composed = compose_mail(
+            "it-ag@example.org",
+            "member@example.org",
+            "IT AG",
+            Some("Elke Flegel"),
+            "Subject",
+            "<id@example.org>",
+            "delivery-1",
+            "",
+            "[]",
+            "Hello\r\n",
+            None,
+            1_700_000_000,
+        )
+        .unwrap();
+        let message = String::from_utf8(composed).unwrap();
+        let parsed = MessageParser::default().parse(message.as_bytes()).unwrap();
+        let from = parsed.from().unwrap().first().unwrap();
+
+        assert_eq!(from.name(), Some("Elke Flegel"));
+        assert_eq!(from.address(), Some("it-ag@example.org"));
+        assert!(message.contains("Reply-To: <it-ag@example.org>"));
+    }
+
+    #[test]
     fn separates_date_from_mime_headers_and_trims_mime_whitespace() {
         let headers = serde_json::json!([
             ["MIME-Version", "  1.0  "],
@@ -889,6 +931,7 @@ mod tests {
             "list@example.org",
             "member@example.org",
             "List",
+            None,
             "Subject",
             "<id@example.org>",
             "delivery-1",
@@ -921,6 +964,7 @@ mod tests {
                 "list@example.org",
                 "victim@example.org\r\nBcc: other@example.org",
                 "List",
+                None,
                 "Subject",
                 "<id@example.org>",
                 "delivery",
