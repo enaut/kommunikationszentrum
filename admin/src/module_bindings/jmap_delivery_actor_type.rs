@@ -16,13 +16,3 @@ pub enum JmapDeliveryActor {
 impl __sdk::InModule for JmapDeliveryActor {
     type Module = super::RemoteModule;
 }
-
-// Custom formatting is intentionally maintained alongside the generated binding.
-impl std::fmt::Display for JmapDeliveryActor {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Scheduled => write!(f, "scheduled"),
-            Self::Admin => write!(f, "admin"),
-        }
-    }
-}
