@@ -483,7 +483,7 @@ fn AuthenticatedApp(
             }
         }
         div {
-            inert: is_reconnecting,
+            inert: if is_reconnecting { "true" },
             components::navbar::Navbar {
                 user_info: user_info.clone(),
                 active_view,
