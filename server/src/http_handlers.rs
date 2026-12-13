@@ -14,6 +14,7 @@ use spacetimedb::http::{
     Body, HandlerContext, Request as HttpRequest, Response as HttpResponse, Router,
 };
 use stalwart_mta_hook_types::{Request as MtaHookRequest, Response as MtaHookResponse, Stage};
+use std::collections::HashSet;
 
 fn json_response(status: u16, value: serde_json::Value) -> HttpResponse {
     let body = serde_json::to_vec(&value).unwrap_or_default();
@@ -106,6 +107,8 @@ fn mta_hook_handler(ctx: &mut HandlerContext, request: HttpRequest) -> HttpRespo
 struct UserSyncPayload {
     action: String,
     user: UserSyncData,
+    #[serde(default)]
+    create_missing_topics: bool,
 }
 
 #[derive(Deserialize)]
@@ -218,6 +221,19 @@ fn mailing_list_unsubscribe_handler(
     }
 }
 
+fn retain_provisioned_topics(
+    topics: &mut Vec<TopicSyncData>,
+    provisioned_emails: &HashSet<String>,
+) -> Vec<String> {
+    let skipped = topics
+        .iter()
+        .filter(|topic| !provisioned_emails.contains(&topic.email_address))
+        .map(|topic| topic.email_address.clone())
+        .collect();
+    topics.retain(|topic| provisioned_emails.contains(&topic.email_address));
+    skipped
+}
+
 #[spacetimedb::http::handler]
 fn user_sync_handler(ctx: &mut HandlerContext, request: HttpRequest) -> HttpResponse {
     let token = match request
@@ -238,18 +254,12 @@ fn user_sync_handler(ctx: &mut HandlerContext, request: HttpRequest) -> HttpResp
     }
 
     let body_bytes: Vec<u8> = request.into_body().into_bytes().into();
-    let payload: UserSyncPayload = match serde_json::from_slice(&body_bytes) {
+    let mut payload: UserSyncPayload = match serde_json::from_slice(&body_bytes) {
         Ok(p) => p,
         Err(_) => return json_response(400, json!({"error":"invalid JSON"})),
     };
 
-    let user_data_str = match serde_json::to_string(&payload.user) {
-        Ok(s) => s,
-        Err(_) => return json_response(500, json!({"error":"serialization failed"})),
-    };
-
-    // Ensure any new or unprovisioned topics in the user's assignment are provisioned in Stalwart
-    if payload.action == "upsert" {
+    if payload.action == "upsert" && payload.create_missing_topics {
         for topic in &payload.user.topics {
             let needs_provisioning = ctx.with_tx(|tx| {
                 match tx
@@ -314,7 +324,38 @@ fn user_sync_handler(ctx: &mut HandlerContext, request: HttpRequest) -> HttpResp
                 }
             }
         }
+    } else if payload.action == "upsert" {
+        // User sync is never allowed to create a topic implicitly. Only retain
+        // assignments whose topic is already provisioned on the target server.
+        let provisioned_emails: HashSet<String> = ctx.with_tx(|tx| {
+            payload
+                .user
+                .topics
+                .iter()
+                .filter_map(|topic| {
+                    tx.db
+                        .message_topics()
+                        .email_address()
+                        .find(&topic.email_address)
+                        .filter(|existing| existing.app_password_id.is_some())
+                        .map(|_| topic.email_address.clone())
+                })
+                .collect()
+        });
+        for email_address in
+            retain_provisioned_topics(&mut payload.user.topics, &provisioned_emails)
+        {
+            info!(
+                "Skipping subscription sync for unprovisioned topic '{}'",
+                email_address
+            );
+        }
     }
+
+    let user_data_str = match serde_json::to_string(&payload.user) {
+        Ok(s) => s,
+        Err(_) => return json_response(500, json!({"error":"serialization failed"})),
+    };
 
     let result: Result<(), String> =
         ctx.with_tx(|tx| do_sync_user(tx, payload.action.clone(), user_data_str.clone()));
@@ -335,11 +376,59 @@ fn user_sync_handler(ctx: &mut HandlerContext, request: HttpRequest) -> HttpResp
 }
 
 #[derive(Deserialize)]
+struct TopicStatusPayload {
+    email_address: String,
+}
+
+#[spacetimedb::http::handler]
+fn topic_status_handler(ctx: &mut HandlerContext, request: HttpRequest) -> HttpResponse {
+    let token = match request
+        .headers()
+        .get("authorization")
+        .and_then(|hv| hv.to_str().ok())
+        .and_then(|s| {
+            s.strip_prefix("Bearer ")
+                .or_else(|| s.strip_prefix("bearer "))
+        })
+        .map(|s| s.trim().to_string())
+    {
+        Some(t) => t,
+        None => return json_response(401, json!({"error":"missing Authorization bearer token"})),
+    };
+    if !token_has_permission(ctx, &token, "sync-user") {
+        return json_response(403, json!({"error":"forbidden"}));
+    }
+
+    let body_bytes: Vec<u8> = request.into_body().into_bytes().into();
+    let payload: TopicStatusPayload = match serde_json::from_slice(&body_bytes) {
+        Ok(p) => p,
+        Err(_) => return json_response(400, json!({"error":"invalid JSON"})),
+    };
+    let provisioned = ctx.with_tx(|tx| {
+        tx.db
+            .message_topics()
+            .email_address()
+            .find(&payload.email_address)
+            .is_some_and(|topic| topic.app_password_id.is_some())
+    });
+
+    json_response(
+        200,
+        json!({
+            "email_address": payload.email_address,
+            "provisioned": provisioned
+        }),
+    )
+}
+
+#[derive(Deserialize)]
 struct TopicSyncPayload {
     action: String,
     topic: Option<TopicSyncData>,
     // Backwards compatibility alias during cutover
     category: Option<TopicSyncData>,
+    #[serde(default)]
+    create_if_missing: bool,
 }
 
 #[spacetimedb::http::handler]
@@ -408,6 +497,17 @@ fn topic_sync_handler(ctx: &mut HandlerContext, request: HttpRequest) -> HttpRes
                     Some(existing) => existing.app_password_id.is_none(),
                 }
             });
+
+            if needs_provisioning && !payload.create_if_missing {
+                return json_response(
+                    200,
+                    json!({
+                        "status": "skipped",
+                        "reason": "topic is not provisioned",
+                        "email_address": topic.email_address
+                    }),
+                );
+            }
 
             if needs_provisioning {
                 if let Err(err) = provision_stalwart_topic_mailbox(
@@ -551,6 +651,7 @@ fn router() -> Router {
         .post("/mta-hook", mta_hook_handler)
         .post("/user-sync", user_sync_handler)
         .post("/user-sync-reconcile", user_sync_reconcile_handler)
+        .post("/topic-status", topic_status_handler)
         .post("/topic-sync", topic_sync_handler)
         .post(
             "/mailing-list/unsubscribe",
@@ -565,6 +666,63 @@ fn router() -> Router {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retain_provisioned_topics_skips_missing_and_unprovisioned_entries() {
+        let mut topics: Vec<TopicSyncData> = serde_json::from_str(
+            r#"[
+                {"name":"VP Nord","email_address":"vp-nord@example.org","description":""},
+                {"name":"VP Süd","email_address":"vp-sued@example.org","description":""}
+            ]"#,
+        )
+        .expect("valid topic list");
+        let provisioned = HashSet::from(["vp-nord@example.org".to_string()]);
+
+        let skipped = retain_provisioned_topics(&mut topics, &provisioned);
+
+        assert_eq!(skipped, vec!["vp-sued@example.org"]);
+        assert_eq!(topics.len(), 1);
+        assert_eq!(topics[0].email_address, "vp-nord@example.org");
+    }
+
+    #[test]
+    fn user_sync_payload_does_not_create_topics_by_default() {
+        let payload: UserSyncPayload =
+            serde_json::from_str(r#"{"action":"upsert","user":{"external_id":"123","emails":[]}}"#)
+                .expect("valid user sync payload");
+
+        assert!(!payload.create_missing_topics);
+    }
+
+    #[test]
+    fn user_sync_payload_can_explicitly_allow_topic_creation() {
+        let payload: UserSyncPayload = serde_json::from_str(
+            r#"{"action":"upsert","create_missing_topics":true,"user":{"external_id":"123","emails":[]}}"#,
+        )
+        .expect("valid user sync payload");
+
+        assert!(payload.create_missing_topics);
+    }
+
+    #[test]
+    fn topic_sync_payload_does_not_create_topics_by_default() {
+        let payload: TopicSyncPayload = serde_json::from_str(
+            r#"{"action":"upsert","topic":{"name":"VP Nord","email_address":"vp-nord@example.org","description":""}}"#,
+        )
+        .expect("valid topic sync payload");
+
+        assert!(!payload.create_if_missing);
+    }
+
+    #[test]
+    fn topic_sync_payload_can_explicitly_allow_topic_creation() {
+        let payload: TopicSyncPayload = serde_json::from_str(
+            r#"{"action":"upsert","create_if_missing":true,"topic":{"name":"VP Nord","email_address":"vp-nord@example.org","description":""}}"#,
+        )
+        .expect("valid topic sync payload");
+
+        assert!(payload.create_if_missing);
+    }
 
     #[test]
     fn test_parse_unsubscribe_token_rfc8058_success() {
