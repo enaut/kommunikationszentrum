@@ -347,8 +347,8 @@ fn matching_active_topics_for_group<'a>(
 
 /// Adds automatic subscriptions for groups that uniquely match the local part
 /// of an active topic address. The address domain is intentionally ignored;
-/// missing or ambiguous matches are skipped. When `require_provisioned_topics`
-/// is true, only topics provisioned on Stalwart are eligible.
+/// missing or ambiguous matches are skipped. The provisioning gate is checked
+/// only after uniqueness is determined across all active topic addresses.
 pub(crate) fn do_subscribe_to_matching_active_topics(
     ctx: &ReducerContext,
     subscriber_account_id: u64,
@@ -360,12 +360,7 @@ pub(crate) fn do_subscribe_to_matching_active_topics(
         return Ok(());
     }
 
-    let active_topics: Vec<MessageTopic> = ctx
-        .db
-        .message_topics()
-        .iter()
-        .filter(|topic| is_topic_eligible_for_group_sync(topic, require_provisioned_topics))
-        .collect();
+    let active_topics: Vec<MessageTopic> = ctx.db.message_topics().iter().collect();
     let mut seen_groups = HashSet::new();
 
     for group_name in group_names {
@@ -378,6 +373,14 @@ pub(crate) fn do_subscribe_to_matching_active_topics(
         match matches.as_slice() {
             [] => {}
             [topic] => {
+                if !is_topic_eligible_for_group_sync(topic, require_provisioned_topics) {
+                    info!(
+                        "Skipping group-based subscription to unprovisioned topic '{}'",
+                        topic.email_address
+                    );
+                    continue;
+                }
+
                 let subscription = do_add_subscription(
                     ctx,
                     subscriber_account_id,
@@ -1187,32 +1190,45 @@ mod tests {
     }
 
     #[test]
-    fn group_sync_only_matches_provisioned_topics_when_enabled() {
-        let unprovisioned = test_topic("vp-nord@example.org", true);
-        let mut provisioned = test_topic("vp-sued@example.org", true);
-        provisioned.app_password_id = Some(1);
-        let topics = vec![unprovisioned, provisioned];
+    fn group_sync_checks_ambiguity_before_provisioning_gate() {
+        let unprovisioned_duplicate = test_topic("team@a.example.org", true);
+        let mut provisioned_duplicate = test_topic("team@b.example.org", true);
+        provisioned_duplicate.app_password_id = Some(1);
+        let unprovisioned_unique = test_topic("vp-nord@example.org", true);
+        let mut provisioned_unique = test_topic("vp-sued@example.org", true);
+        provisioned_unique.app_password_id = Some(2);
+        let topics = vec![
+            unprovisioned_duplicate,
+            provisioned_duplicate,
+            unprovisioned_unique,
+            provisioned_unique,
+        ];
 
-        let provisioned_only: Vec<MessageTopic> = topics
-            .iter()
-            .filter(|topic| is_topic_eligible_for_group_sync(topic, true))
-            .cloned()
-            .collect();
-        assert!(matching_active_topics_for_group("vp-nord", &provisioned_only).is_empty());
-        assert_eq!(
-            matching_active_topics_for_group("vp-sued", &provisioned_only).len(),
-            1
+        let duplicate_matches = matching_active_topics_for_group("team", &topics);
+        assert_eq!(duplicate_matches.len(), 2);
+        assert!(
+            duplicate_matches
+                .iter()
+                .any(|topic| is_topic_eligible_for_group_sync(topic, true))
         );
 
-        let all_topics: Vec<MessageTopic> = topics
-            .iter()
-            .filter(|topic| is_topic_eligible_for_group_sync(topic, false))
-            .cloned()
-            .collect();
-        assert_eq!(
-            matching_active_topics_for_group("vp-nord", &all_topics).len(),
-            1
-        );
+        let unique_unprovisioned = matching_active_topics_for_group("vp-nord", &topics);
+        assert_eq!(unique_unprovisioned.len(), 1);
+        assert!(!is_topic_eligible_for_group_sync(
+            unique_unprovisioned[0],
+            true
+        ));
+        assert!(is_topic_eligible_for_group_sync(
+            unique_unprovisioned[0],
+            false
+        ));
+
+        let unique_provisioned = matching_active_topics_for_group("vp-sued", &topics);
+        assert_eq!(unique_provisioned.len(), 1);
+        assert!(is_topic_eligible_for_group_sync(
+            unique_provisioned[0],
+            true
+        ));
     }
 
     #[test]
