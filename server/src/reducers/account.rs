@@ -428,6 +428,7 @@ pub(crate) fn do_sync_user(
     ctx: &ReducerContext,
     action: String,
     user_data: String,
+    require_provisioned_topics: bool,
 ) -> Result<(), String> {
     let timestamp = ctx.timestamp;
 
@@ -660,7 +661,7 @@ pub(crate) fn do_sync_user(
 
                 for topic in data.topics {
                     let topic_email = topic.email_address.clone();
-                    if let Err(e) = crate::reducers::topics::do_add_and_subscribe_topic(
+                    match crate::reducers::topics::do_add_and_subscribe_topic(
                         ctx,
                         final_account_id,
                         primary_email_id,
@@ -671,13 +672,19 @@ pub(crate) fn do_sync_user(
                         topic.categories,
                         topic.required,
                         topic.default_permission,
+                        require_provisioned_topics,
                     ) {
-                        log::error!(
+                        Ok(true) => {}
+                        Ok(false) => log::info!(
+                            "Skipping subscription sync for unprovisioned topic '{}'",
+                            topic_email
+                        ),
+                        Err(e) => log::error!(
                             "Failed to add/subscribe topic '{}' for account {}: {}",
                             topic_email,
                             data.external_id,
                             e
-                        );
+                        ),
                     }
                 }
 
@@ -686,6 +693,7 @@ pub(crate) fn do_sync_user(
                     final_account_id,
                     primary_email_id,
                     &data.groups,
+                    require_provisioned_topics,
                 ) {
                     log::error!(
                         "Failed to add group-based subscriptions for account {}: {}",
@@ -879,7 +887,8 @@ pub fn sync_user(ctx: &ReducerContext, action: String, user_data: String) -> Res
             ctx.sender()
         ));
     }
-    do_sync_user(ctx, action, user_data)
+    // The reducer retains its legacy admin-only behavior of adding missing topics.
+    do_sync_user(ctx, action, user_data, false)
 }
 
 #[spacetimedb::reducer]

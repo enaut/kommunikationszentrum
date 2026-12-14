@@ -41,6 +41,11 @@ direction: right
       label: "topic-sync handler\nPOST …/route/topic-sync\nperm: \"sync-user\""
     }
 
+    TopicStatusHandler: {
+      shape: rectangle
+      label: "topic-status handler\nPOST …/route/topic-status\nperm: \"sync-user\""
+    }
+
     UnsubscribeHandler: {
       shape: rectangle
       label: "unsubscribe handler\nPOST …/route/mailing-list/unsubscribe\ntoken in query"
@@ -68,6 +73,11 @@ direction: right
     TopicSyncLogic: {
       shape: rectangle
       label: "Upsert Topic,\nCategories & Mailbox"
+    }
+
+    TopicStatusLogic: {
+      shape: rectangle
+      label: "Check topic\nStalwart provisioning status"
     }
 
     UnsubscribeLogic: {
@@ -106,21 +116,24 @@ direction: right
 "External Callers".Stalwart -> "SpacetimeDB Module".Router: "POST /route/mta-hook\nAuthorization: Bearer <token>"
 "External Callers".Django -> "SpacetimeDB Module".Router: "POST /route/user-sync\nAuthorization: Bearer <token>"
 "External Callers".Django -> "SpacetimeDB Module".Router: "POST /route/topic-sync\nAuthorization: Bearer <token>"
+"External Callers".Django -> "SpacetimeDB Module".Router: "POST /route/topic-status\nAuthorization: Bearer <token>"
 "External Callers".EmailClient -> "SpacetimeDB Module".Router: "POST /route/mailing-list/unsubscribe?token=…"
 
-"SpacetimeDB Module".Router -> "SpacetimeDB Module".TokenAuth: "mta-hook, user-sync, topic-sync"
+"SpacetimeDB Module".Router -> "SpacetimeDB Module".TokenAuth: "mta-hook, user-sync, topic-sync, topic-status"
 "SpacetimeDB Module".Router -> "SpacetimeDB Module"."HTTP Handlers".UnsubscribeHandler: "mailing-list/unsubscribe"
 
 # Auth gate
 "SpacetimeDB Module".TokenAuth -> "SpacetimeDB Module"."HTTP Handlers".MtaHandler: "perm ok"
 "SpacetimeDB Module".TokenAuth -> "SpacetimeDB Module"."HTTP Handlers".UserSyncHandler: "perm ok"
 "SpacetimeDB Module".TokenAuth -> "SpacetimeDB Module"."HTTP Handlers".TopicSyncHandler: "perm ok"
+"SpacetimeDB Module".TokenAuth -> "SpacetimeDB Module"."HTTP Handlers".TopicStatusHandler: "perm ok"
 "SpacetimeDB Module".TokenAuth -> "Database Tables".webhook_tokens: "Lookup & verify hash"
 
 # Handler → logic
 "SpacetimeDB Module"."HTTP Handlers".MtaHandler -> "SpacetimeDB Module"."Transactional Context".MtaLogic: "ctx.with_tx(...)"
 "SpacetimeDB Module"."HTTP Handlers".UserSyncHandler -> "SpacetimeDB Module"."Transactional Context".SyncLogic: "ctx.with_tx(...)"
 "SpacetimeDB Module"."HTTP Handlers".TopicSyncHandler -> "SpacetimeDB Module"."Transactional Context".TopicSyncLogic: "ctx.with_tx(...)"
+"SpacetimeDB Module"."HTTP Handlers".TopicStatusHandler -> "SpacetimeDB Module"."Transactional Context".TopicStatusLogic: "ctx.with_tx(...)"
 "SpacetimeDB Module"."HTTP Handlers".UnsubscribeHandler -> "SpacetimeDB Module"."Transactional Context".UnsubscribeLogic: "ctx.with_tx(...)"
 
 # Logic → DB operations
@@ -128,6 +141,7 @@ direction: right
 "SpacetimeDB Module"."Transactional Context".MtaLogic -> "Database Tables".mail_ingress: "Persist topic delivery"
 "SpacetimeDB Module"."Transactional Context".SyncLogic -> "Database Tables".accounts: "Upsert / delete"
 "SpacetimeDB Module"."Transactional Context".TopicSyncLogic -> "Database Tables".accounts: "Upsert topics / categories"
+"SpacetimeDB Module"."Transactional Context".TopicStatusLogic -> "Database Tables".accounts: "Check message_topics provisioning"
 "SpacetimeDB Module"."Transactional Context".UnsubscribeLogic -> "Database Tables".tokens: "Check & revoke token"
 "SpacetimeDB Module"."Transactional Context".UnsubscribeLogic -> "Database Tables".accounts: "Deactivate subscription"
 

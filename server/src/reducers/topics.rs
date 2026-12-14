@@ -317,6 +317,13 @@ pub(crate) fn do_add_subscription(
     Ok(subscription)
 }
 
+fn is_topic_eligible_for_group_sync(
+    topic: &MessageTopic,
+    require_provisioned_topics: bool,
+) -> bool {
+    !require_provisioned_topics || topic.app_password_id.is_some()
+}
+
 fn matching_active_topics_for_group<'a>(
     group_name: &str,
     topics: &'a [MessageTopic],
@@ -338,14 +345,16 @@ fn matching_active_topics_for_group<'a>(
         .collect()
 }
 
-/// Adds automatic subscriptions for Nextcloud groups that uniquely match the
-/// local part of an active existing topic address. The address domain is
-/// intentionally ignored; missing or ambiguous matches are skipped.
+/// Adds automatic subscriptions for groups that uniquely match the local part
+/// of an active topic address. The address domain is intentionally ignored;
+/// missing or ambiguous matches are skipped. The provisioning gate is checked
+/// only after uniqueness is determined across all active topic addresses.
 pub(crate) fn do_subscribe_to_matching_active_topics(
     ctx: &ReducerContext,
     subscriber_account_id: u64,
     account_email_id: u64,
     group_names: &[String],
+    require_provisioned_topics: bool,
 ) -> Result<(), String> {
     if group_names.is_empty() {
         return Ok(());
@@ -364,6 +373,14 @@ pub(crate) fn do_subscribe_to_matching_active_topics(
         match matches.as_slice() {
             [] => {}
             [topic] => {
+                if !is_topic_eligible_for_group_sync(topic, require_provisioned_topics) {
+                    info!(
+                        "Skipping group-based subscription to unprovisioned topic '{}'",
+                        topic.email_address
+                    );
+                    continue;
+                }
+
                 let subscription = do_add_subscription(
                     ctx,
                     subscriber_account_id,
@@ -613,13 +630,19 @@ pub(crate) fn do_add_and_subscribe_topic(
     categories: Option<Vec<String>>,
     required: bool,
     default_permission: Option<String>,
-) -> Result<(), String> {
+    require_provisioned_topic: bool,
+) -> Result<bool, String> {
+    let existing_topic = ctx.db.message_topics().email_address().find(&email_address);
+    if should_skip_unprovisioned_topic(existing_topic.as_ref(), require_provisioned_topic) {
+        return Ok(false);
+    }
+
     let visibility = TopicVisibility::parse(&visibility)?;
     let parsed_default_permission = match default_permission.as_deref() {
         Some(p) => Some(SubscriptionPermission::parse(p)?),
         None => None,
     };
-    let topic = match ctx.db.message_topics().email_address().find(&email_address) {
+    let topic = match existing_topic {
         Some(existing) => {
             let mut updated = existing.clone();
             let mut changed = false;
@@ -681,7 +704,15 @@ pub(crate) fn do_add_and_subscribe_topic(
         },
         false, // force=false: sync path must not overwrite manual/link-unsubscribed status
     )?;
-    Ok(())
+    Ok(true)
+}
+
+fn should_skip_unprovisioned_topic(
+    existing_topic: Option<&MessageTopic>,
+    require_provisioned_topic: bool,
+) -> bool {
+    require_provisioned_topic
+        && !existing_topic.is_some_and(|topic| topic.app_password_id.is_some())
 }
 
 /// Admin-callable reducer combining `add_message_topic` (idempotent,
@@ -714,7 +745,9 @@ pub fn add_and_subscribe_topic(
         None,
         false,
         None,
+        false,
     )
+    .map(|_| ())
 }
 
 /// Core deactivation logic shared by manual removal, sync-driven automatic unsubscription, and
@@ -1142,6 +1175,60 @@ mod tests {
             default_permission: SubscriptionPermission::Read,
             locked_is_provisioning: false,
         }
+    }
+
+    #[test]
+    fn user_sync_requires_topics_to_be_provisioned_when_requested() {
+        let unprovisioned = test_topic("vp-unprovisioned@example.org", true);
+        let mut provisioned = test_topic("vp-provisioned@example.org", true);
+        provisioned.app_password_id = Some(1);
+
+        assert!(should_skip_unprovisioned_topic(None, true));
+        assert!(should_skip_unprovisioned_topic(Some(&unprovisioned), true));
+        assert!(!should_skip_unprovisioned_topic(Some(&provisioned), true));
+        assert!(!should_skip_unprovisioned_topic(None, false));
+    }
+
+    #[test]
+    fn group_sync_checks_ambiguity_before_provisioning_gate() {
+        let unprovisioned_duplicate = test_topic("team@a.example.org", true);
+        let mut provisioned_duplicate = test_topic("team@b.example.org", true);
+        provisioned_duplicate.app_password_id = Some(1);
+        let unprovisioned_unique = test_topic("vp-nord@example.org", true);
+        let mut provisioned_unique = test_topic("vp-sued@example.org", true);
+        provisioned_unique.app_password_id = Some(2);
+        let topics = vec![
+            unprovisioned_duplicate,
+            provisioned_duplicate,
+            unprovisioned_unique,
+            provisioned_unique,
+        ];
+
+        let duplicate_matches = matching_active_topics_for_group("team", &topics);
+        assert_eq!(duplicate_matches.len(), 2);
+        assert!(
+            duplicate_matches
+                .iter()
+                .any(|topic| is_topic_eligible_for_group_sync(topic, true))
+        );
+
+        let unique_unprovisioned = matching_active_topics_for_group("vp-nord", &topics);
+        assert_eq!(unique_unprovisioned.len(), 1);
+        assert!(!is_topic_eligible_for_group_sync(
+            unique_unprovisioned[0],
+            true
+        ));
+        assert!(is_topic_eligible_for_group_sync(
+            unique_unprovisioned[0],
+            false
+        ));
+
+        let unique_provisioned = matching_active_topics_for_group("vp-sued", &topics);
+        assert_eq!(unique_provisioned.len(), 1);
+        assert!(is_topic_eligible_for_group_sync(
+            unique_provisioned[0],
+            true
+        ));
     }
 
     #[test]
