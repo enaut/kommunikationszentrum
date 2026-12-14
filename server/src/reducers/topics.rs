@@ -613,13 +613,19 @@ pub(crate) fn do_add_and_subscribe_topic(
     categories: Option<Vec<String>>,
     required: bool,
     default_permission: Option<String>,
-) -> Result<(), String> {
+    require_provisioned_topic: bool,
+) -> Result<bool, String> {
+    let existing_topic = ctx.db.message_topics().email_address().find(&email_address);
+    if should_skip_unprovisioned_topic(existing_topic.as_ref(), require_provisioned_topic) {
+        return Ok(false);
+    }
+
     let visibility = TopicVisibility::parse(&visibility)?;
     let parsed_default_permission = match default_permission.as_deref() {
         Some(p) => Some(SubscriptionPermission::parse(p)?),
         None => None,
     };
-    let topic = match ctx.db.message_topics().email_address().find(&email_address) {
+    let topic = match existing_topic {
         Some(existing) => {
             let mut updated = existing.clone();
             let mut changed = false;
@@ -681,7 +687,15 @@ pub(crate) fn do_add_and_subscribe_topic(
         },
         false, // force=false: sync path must not overwrite manual/link-unsubscribed status
     )?;
-    Ok(())
+    Ok(true)
+}
+
+fn should_skip_unprovisioned_topic(
+    existing_topic: Option<&MessageTopic>,
+    require_provisioned_topic: bool,
+) -> bool {
+    require_provisioned_topic
+        && !existing_topic.is_some_and(|topic| topic.app_password_id.is_some())
 }
 
 /// Admin-callable reducer combining `add_message_topic` (idempotent,
@@ -714,7 +728,9 @@ pub fn add_and_subscribe_topic(
         None,
         false,
         None,
+        false,
     )
+    .map(|_| ())
 }
 
 /// Core deactivation logic shared by manual removal, sync-driven automatic unsubscription, and
@@ -1142,6 +1158,18 @@ mod tests {
             default_permission: SubscriptionPermission::Read,
             locked_is_provisioning: false,
         }
+    }
+
+    #[test]
+    fn user_sync_requires_topics_to_be_provisioned_when_requested() {
+        let unprovisioned = test_topic("vp-unprovisioned@example.org", true);
+        let mut provisioned = test_topic("vp-provisioned@example.org", true);
+        provisioned.app_password_id = Some(1);
+
+        assert!(should_skip_unprovisioned_topic(None, true));
+        assert!(should_skip_unprovisioned_topic(Some(&unprovisioned), true));
+        assert!(!should_skip_unprovisioned_topic(Some(&provisioned), true));
+        assert!(!should_skip_unprovisioned_topic(None, false));
     }
 
     #[test]
