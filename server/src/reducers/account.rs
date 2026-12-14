@@ -693,6 +693,7 @@ pub(crate) fn do_sync_user(
                     final_account_id,
                     primary_email_id,
                     &data.groups,
+                    require_provisioned_topics,
                 ) {
                     log::error!(
                         "Failed to add group-based subscriptions for account {}: {}",

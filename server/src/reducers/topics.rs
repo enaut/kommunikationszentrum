@@ -317,6 +317,13 @@ pub(crate) fn do_add_subscription(
     Ok(subscription)
 }
 
+fn is_topic_eligible_for_group_sync(
+    topic: &MessageTopic,
+    require_provisioned_topics: bool,
+) -> bool {
+    !require_provisioned_topics || topic.app_password_id.is_some()
+}
+
 fn matching_active_topics_for_group<'a>(
     group_name: &str,
     topics: &'a [MessageTopic],
@@ -338,20 +345,27 @@ fn matching_active_topics_for_group<'a>(
         .collect()
 }
 
-/// Adds automatic subscriptions for Nextcloud groups that uniquely match the
-/// local part of an active existing topic address. The address domain is
-/// intentionally ignored; missing or ambiguous matches are skipped.
+/// Adds automatic subscriptions for groups that uniquely match the local part
+/// of an active topic address. The address domain is intentionally ignored;
+/// missing or ambiguous matches are skipped. When `require_provisioned_topics`
+/// is true, only topics provisioned on Stalwart are eligible.
 pub(crate) fn do_subscribe_to_matching_active_topics(
     ctx: &ReducerContext,
     subscriber_account_id: u64,
     account_email_id: u64,
     group_names: &[String],
+    require_provisioned_topics: bool,
 ) -> Result<(), String> {
     if group_names.is_empty() {
         return Ok(());
     }
 
-    let active_topics: Vec<MessageTopic> = ctx.db.message_topics().iter().collect();
+    let active_topics: Vec<MessageTopic> = ctx
+        .db
+        .message_topics()
+        .iter()
+        .filter(|topic| is_topic_eligible_for_group_sync(topic, require_provisioned_topics))
+        .collect();
     let mut seen_groups = HashSet::new();
 
     for group_name in group_names {
@@ -1170,6 +1184,35 @@ mod tests {
         assert!(should_skip_unprovisioned_topic(Some(&unprovisioned), true));
         assert!(!should_skip_unprovisioned_topic(Some(&provisioned), true));
         assert!(!should_skip_unprovisioned_topic(None, false));
+    }
+
+    #[test]
+    fn group_sync_only_matches_provisioned_topics_when_enabled() {
+        let unprovisioned = test_topic("vp-nord@example.org", true);
+        let mut provisioned = test_topic("vp-sued@example.org", true);
+        provisioned.app_password_id = Some(1);
+        let topics = vec![unprovisioned, provisioned];
+
+        let provisioned_only: Vec<MessageTopic> = topics
+            .iter()
+            .filter(|topic| is_topic_eligible_for_group_sync(topic, true))
+            .cloned()
+            .collect();
+        assert!(matching_active_topics_for_group("vp-nord", &provisioned_only).is_empty());
+        assert_eq!(
+            matching_active_topics_for_group("vp-sued", &provisioned_only).len(),
+            1
+        );
+
+        let all_topics: Vec<MessageTopic> = topics
+            .iter()
+            .filter(|topic| is_topic_eligible_for_group_sync(topic, false))
+            .cloned()
+            .collect();
+        assert_eq!(
+            matching_active_topics_for_group("vp-nord", &all_topics).len(),
+            1
+        );
     }
 
     #[test]
