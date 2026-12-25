@@ -1,6 +1,7 @@
 use crate::module_bindings::SubscriptionStatus;
 
 pub mod management;
+pub mod member_detail;
 pub mod members;
 pub mod messages;
 pub mod profile;

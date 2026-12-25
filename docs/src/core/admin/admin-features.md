@@ -11,10 +11,10 @@ Admin identities have permission to invoke administrative reducers and procedure
 ![Admin Identities Management](../../email/img/admin-identity-management.png)
 
 - **Granting Admin Privileges**:
-  1. Enter the target user's 64-character hexadecimal SpacetimeDB Identity in the **Identity Hex (64 Zeichen)** field.
-  2. Click **+ Hinzufügen** to invoke `register_admin_identity`.
+  - From a member's detail page, click **Als Admin hinzufügen** and confirm the target member and SpacetimeDB identity. This action is available only for active members who are not already administrators and invokes `register_admin_identity`.
+  - To grant access to an identity that is not linked to a member, enter its 64-character hexadecimal SpacetimeDB Identity in the **Identity Hex (64 Zeichen)** field and click **+ Hinzufügen**.
 - **Revoking Admin Privileges**:
-  - Click the remove icon next to any listed identity to invoke `unregister_admin_identity`.
+  - In this card, click the remove icon next to a listed identity to invoke `unregister_admin_identity`. Admin removal is managed here, not on member detail pages.
 - **Identity Count**:
   - The badge shows the current number of active admin identities in the `admin_identities` table.
 

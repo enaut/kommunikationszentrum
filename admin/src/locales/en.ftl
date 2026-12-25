@@ -61,6 +61,25 @@ members-add-topic = Add topic
 members-remove-email = Remove email
 members-add-email-placeholder = New email
 members-add-email = + Add Email
+members-admin-only = This area is available to administrators only.
+members-detail-open = Details
+members-detail-title = Member details
+members-detail-identity = SpacetimeDB identity
+members-detail-admin-status = Admin status
+members-detail-admin = Administrator
+members-detail-not-admin = Not an administrator
+members-admin-add = Add as admin
+members-admin-inactive-help = Inactive members cannot be made administrators.
+members-admin-add-confirm-title = Grant admin permissions
+members-admin-add-confirm-body = Are you sure you want to grant administrator permissions to { $name }?
+members-admin-add-confirm-button = Grant admin permissions
+members-admin-add-success = Administrator permissions were granted.
+members-admin-add-error = Could not grant admin permissions: { $error }
+members-detail-emails-empty = No email addresses are linked to this member.
+members-detail-primary-email = Primary
+members-detail-subscriptions-empty = This member has no active subscriptions.
+members-detail-not-found = Member not found (may have been deleted).
+members-detail-back = Back to members
 members-cannot-remove-primary-tooltip = A confirmed primary email cannot be removed unless another confirmed email replaces it.
 
 # Messages

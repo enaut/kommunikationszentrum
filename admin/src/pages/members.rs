@@ -1,28 +1,19 @@
-use ::dioxus::{
-    logger::tracing::{error, info},
-    prelude::*,
-};
+use ::dioxus::prelude::*;
 use dioxus_bootstrap_css::prelude::*;
 use dioxus_i18n::tid;
 
-use crate::{
-    module_bindings::dioxus::{
-        use_reducer_admin_add_account_email, use_reducer_admin_add_subscription,
-        use_reducer_remove_account_email, use_reducer_remove_subscription,
-        use_reducer_update_account_config, use_subscription, use_table_total_accounts,
-        use_table_visible_account_configs, use_table_visible_account_emails,
-        use_table_visible_accounts, use_table_visible_message_topics,
-        use_table_visible_subscriptions,
-    },
-    module_bindings::{EmailSource, SubscriptionStatus},
-    oauth::UserInfo,
-    pages::topic::status_color,
+use crate::module_bindings::dioxus::{
+    use_reducer_update_account_config, use_subscription, use_table_total_accounts,
+    use_table_visible_account_configs, use_table_visible_account_emails,
+    use_table_visible_accounts, use_table_visible_message_topics, use_table_visible_subscriptions,
 };
+use crate::pages::member_detail::MemberDetailPage;
+use crate::pages::topic::status_color;
+use crate::router::use_is_admin;
 
-/// Admin-only view: all members with their current subscriptions.
-/// Admins can add or remove subscriptions on behalf of any member.
+/// Admin-only member list. Member management actions live on each member's detail page.
 #[component]
-pub fn MembersPage(user_info: UserInfo) -> Element {
+pub fn MembersPage() -> Element {
     use_subscription(&[
         "SELECT * FROM visible_accounts",
         "SELECT * FROM visible_account_emails",
@@ -31,6 +22,8 @@ pub fn MembersPage(user_info: UserInfo) -> Element {
         "SELECT * FROM visible_account_configs",
         "SELECT * FROM total_accounts",
     ]);
+    let is_admin = use_is_admin();
+    let mut selected_account_id: Signal<Option<u64>> = use_signal(|| None);
     let accounts = use_table_visible_accounts();
     let account_emails = use_table_visible_account_emails();
     let subscriptions = use_table_visible_subscriptions();
@@ -38,22 +31,23 @@ pub fn MembersPage(user_info: UserInfo) -> Element {
     let configs = use_table_visible_account_configs();
     let total_accounts_table = use_table_total_accounts();
     let update_config = use_reducer_update_account_config();
-    let add_subscription = use_reducer_admin_add_subscription();
-    let remove_subscription = use_reducer_remove_subscription();
 
-    // Which account's inline add-subscription form is currently open.
-    let mut add_form_account: Signal<Option<u64>> = use_signal(|| None);
-    // Selected topic id in that form (0 = nothing selected).
-    let mut add_form_topic: Signal<u64> = use_signal(|| 0);
-    // Selected account_email_id in that form.
-    let mut add_form_email_id: Signal<u64> = use_signal(|| 0);
+    if !is_admin {
+        return rsx! {
+            Container { fluid: true, class: "mt-4",
+                Alert { color: Color::Danger, {tid!("members-admin-only")} }
+            }
+        };
+    }
 
-    let admin_add_email = use_reducer_admin_add_account_email();
-    let remove_email = use_reducer_remove_account_email();
-
-    // Which account's inline add-email form is currently open.
-    let mut add_email_account: Signal<Option<u64>> = use_signal(|| None);
-    let mut add_email_input: Signal<String> = use_signal(|| String::new());
+    if let Some(account_id) = selected_account_id() {
+        return rsx! {
+            MemberDetailPage {
+                account_id,
+                on_back: move |_| selected_account_id.set(None),
+            }
+        };
+    }
 
     let config = configs().into_iter().next();
     let search_query = config
@@ -177,19 +171,17 @@ pub fn MembersPage(user_info: UserInfo) -> Element {
                                 for account in filtered_accounts {
                                     {
                                         let acct_id = account.id;
-                                        let primary_email_id = account.primary_email_id;
                                         let emails: Vec<_> = account_emails()
                                             .into_iter()
-                                            .filter(|e| e.account_id == acct_id)
+                                            .filter(|email| email.account_id == acct_id)
                                             .collect();
                                         let member_subs: Vec<_> = subscriptions()
                                             .into_iter()
-                                            .filter(|s| {
-                                                s.subscriber_account_id == acct_id
-                                                    && crate::pages::is_active_subscription(&s.status)
+                                            .filter(|subscription| {
+                                                subscription.subscriber_account_id == acct_id
+                                                    && crate::pages::is_active_subscription(&subscription.status)
                                             })
                                             .collect();
-                                        let is_form_open = add_form_account() == Some(acct_id);
                                         rsx! {
                                             tr {
                                                 td {
@@ -199,83 +191,12 @@ pub fn MembersPage(user_info: UserInfo) -> Element {
                                                 td {
                                                     div { class: "d-flex flex-column gap-1",
                                                         for email in &emails {
-                                                            {
-                                                                let email_id = email.id;
-                                                                let remove_email_for_row = remove_email.clone();
-                                                                rsx! {
-                                                                    div { class: "d-flex align-items-center gap-1",
-                                                                        small { class: "text-muted",
-                                                                            if email.id == primary_email_id {
-                                                                                strong { "{email.email}" }
-                                                                            } else {
-                                                                                "{email.email}"
-                                                                            }
-                                                                        }
-                                                                        if email.source != EmailSource::ExternalSync && email.id != primary_email_id {
-                                                                            button {
-                                                                                class: "btn-close text-danger ms-auto",
-                                                                                style: "font-size: 0.5rem;",
-                                                                                "aria-label": tid!("members-remove-email"),
-                                                                                onclick: move |_| {
-                                                                                    if let Err(e) = remove_email_for_row(email_id) {
-                                                                                        error!("Failed to remove email: {e:?}");
-                                                                                    }
-                                                                                },
-                                                                            }
-                                                                        }
-                                                                    }
+                                                            small { class: "text-muted",
+                                                                if email.id == account.primary_email_id {
+                                                                    strong { "{email.email}" }
+                                                                } else {
+                                                                    "{email.email}"
                                                                 }
-                                                            }
-                                                        }
-                                                        if add_email_account() == Some(acct_id) {
-                                                            div { class: "d-flex gap-1 mt-1",
-                                                                input {
-                                                                    class: "form-control form-control-sm",
-                                                                    r#type: "email",
-                                                                    placeholder: tid!("members-add-email-placeholder"),
-                                                                    value: "{add_email_input}",
-                                                                    oninput: move |e: FormEvent| add_email_input.set(e.value()),
-                                                                }
-                                                                {
-                                                                    let admin_add_email_for_row = admin_add_email.clone();
-                                                                    rsx! {
-                                                                        Button {
-                                                                            color: Color::Success,
-                                                                            size: Size::Sm,
-                                                                            onclick: move |_| {
-                                                                                let email_str = add_email_input();
-                                                                                if !email_str.is_empty() {
-                                                                                    if let Err(e) = admin_add_email_for_row(acct_id, email_str) {
-                                                                                        error!("Failed to add email: {e:?}");
-                                                                                    } else {
-                                                                                        add_email_account.set(None);
-                                                                                        add_email_input.set(String::new());
-                                                                                    }
-                                                                                }
-                                                                            },
-                                                                            Icon { name: "check-lg" }
-                                                                        }
-                                                                    }
-                                                                }
-                                                                Button {
-                                                                    color: Color::Secondary,
-                                                                    size: Size::Sm,
-                                                                    onclick: move |_| {
-                                                                        add_email_account.set(None);
-                                                                        add_email_input.set(String::new());
-                                                                    },
-                                                                    Icon { name: "x-lg" }
-                                                                }
-                                                            }
-                                                        } else {
-                                                            button {
-                                                                class: "btn btn-link btn-sm p-0 text-start mt-1",
-                                                                style: "font-size: 0.8rem;",
-                                                                onclick: move |_| {
-                                                                    add_email_account.set(Some(acct_id));
-                                                                    add_email_input.set(String::new());
-                                                                },
-                                                                {tid!("members-add-email")}
                                                             }
                                                         }
                                                     }
@@ -288,129 +209,37 @@ pub fn MembersPage(user_info: UserInfo) -> Element {
                                                     }
                                                 }
                                                 td {
-                                                    for sub in &member_subs {
+                                                    for subscription in &member_subs {
                                                         {
-                                                            let sub_id = sub.id;
-                                                            let topic_color = status_color(&sub.status);
-                                                            let top = topics()
+                                                            let topic_color = status_color(&subscription.status);
+                                                            let topic_name = topics()
                                                                 .into_iter()
-                                                                .find(|t| t.id == sub.topic_id);
-                                                            let topic_name = top
-                                                                .map(|t| t.name)
-                                                                .unwrap_or_else(|| { format!("#{}", sub.topic_id) });
-                                                            let email = emails.iter().find(|e| e.id == sub.account_email_id).map(|e| e.email.clone()).unwrap_or_default();
+                                                                .find(|topic| topic.id == subscription.topic_id)
+                                                                .map(|topic| topic.name)
+                                                                .unwrap_or_else(|| format!("#{}", subscription.topic_id));
+                                                            let email = emails
+                                                                .iter()
+                                                                .find(|email| email.id == subscription.account_email_id)
+                                                                .map(|email| email.email.clone())
+                                                                .unwrap_or_default();
                                                             let display_name = format!("{} ({})", topic_name, email);
-                                                            let remove = remove_subscription.clone();
                                                             rsx! {
                                                                 Badge {
                                                                     color: topic_color,
-                                                                    class: "me-1 mb-1 d-inline-flex align-items-center gap-1",
+                                                                    class: "me-1 mb-1",
                                                                     "{display_name}"
-                                                                    button {
-                                                                        class: "btn-close btn-close-white",
-                                                                        style: "font-size: 0.5rem;",
-                                                                        "aria-label": tid!("members-remove-subscription"),
-                                                                        onclick: move |_| {
-                                                                            info!("Removing subscription {sub_id}");
-                                                                            if let Err(e) = remove(sub_id) {
-                                                                                error!("remove_subscription failed: {e:?}");
-                                                                            }
-                                                                        },
-                                                                    }
                                                                 }
                                                             }
                                                         }
                                                     }
                                                 }
-                                                td {
-                                                    if is_form_open {
-                                                        div { class: "d-flex gap-2 align-items-center flex-wrap",
-                                                            Select {
-                                                                size: Size::Sm,
-                                                                style: "width: auto; min-width: 10rem;",
-                                                                onchange: move |e: FormEvent| {
-                                                                    if let Ok(id) = e.value().parse::<u64>() {
-                                                                        add_form_topic.set(id);
-                                                                    }
-                                                                },
-                                                                option { value: "0", {tid!("general-no-topic-selected")} }
-                                                                for top in topics().into_iter().filter(|t| t.active) {
-                                                                    {
-                                                                        let val = top.id.to_string();
-                                                                        rsx! {
-                                                                            option { value: "{val}", "{top.name}" }
-                                                                        }
-                                                                    }
-                                                                }
-                                                            }
-                                                            Select {
-                                                                size: Size::Sm,
-                                                                style: "width: auto; min-width: 10rem;",
-                                                                onchange: move |e: FormEvent| {
-                                                                    if let Ok(id) = e.value().parse::<u64>() {
-                                                                        add_form_email_id.set(id);
-                                                                    }
-                                                                },
-                                                                for email in &emails {
-                                                                    option {
-                                                                        value: "{email.id}",
-                                                                        selected: email.id == primary_email_id,
-                                                                        "{email.email}"
-                                                                    }
-                                                                }
-                                                            }
-                                                            {
-                                                                let add = add_subscription.clone();
-                                                                rsx! {
-                                                                    Button {
-                                                                        color: Color::Success,
-                                                                        size: Size::Sm,
-                                                                        disabled: add_form_topic() == 0,
-                                                                        onclick: move |_| {
-                                                                            let topic_id = add_form_topic();
-                                                                            let mut email_id = add_form_email_id();
-                                                                            if email_id == 0 {
-                                                                                email_id = primary_email_id;
-                                                                            }
-                                                                            if topic_id == 0 {
-                                                                                return;
-                                                                            }
-                                                                            info!("Adding subscription: account={acct_id}, email_id={email_id}, topic={topic_id}");
-                                                                            if let Err(e) = add(acct_id, email_id, topic_id, SubscriptionStatus::ManuallySubscribed) {
-                                                                                error!("add_subscription failed: {e:?}");
-                                                                            } else {
-                                                                                add_form_account.set(None);
-                                                                                add_form_topic.set(0);
-                                                                                add_form_email_id.set(0);
-                                                                            }
-                                                                        },
-                                                                        Icon { name: "check-lg" }
-                                                                    }
-                                                                    Button {
-                                                                        color: Color::Secondary,
-                                                                        size: Size::Sm,
-                                                                        onclick: move |_| {
-                                                                            add_form_account.set(None);
-                                                                            add_form_topic.set(0);
-                                                                            add_form_email_id.set(0);
-                                                                        },
-                                                                        Icon { name: "x-lg" }
-                                                                    }
-                                                                }
-                                                            }
-                                                        }
-                                                    } else {
-                                                        Button {
-                                                            color: Color::Primary,
-                                                            size: Size::Sm,
-                                                            onclick: move |_| {
-                                                                add_form_account.set(Some(acct_id));
-                                                                add_form_topic.set(0);
-                                                                add_form_email_id.set(0);
-                                                            },
-                                                            Icon { name: "plus-lg", class: "me-1" }
-                                                            {tid!("members-add-topic")}
-                                                        }
+                                                td { class: "text-nowrap",
+                                                    Button {
+                                                        color: Color::Primary,
+                                                        size: Size::Sm,
+                                                        onclick: move |_| selected_account_id.set(Some(acct_id)),
+                                                        Icon { name: "person-vcard", class: "me-1" }
+                                                        {tid!("members-detail-open")}
                                                     }
                                                 }
                                             }

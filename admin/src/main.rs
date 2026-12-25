@@ -531,7 +531,7 @@ fn AuthenticatedApp(
                         pages::topic::TopicsPage {}
                     },
                     ActiveView::Members => rsx! {
-                        pages::members::MembersPage { user_info: user_info.clone() }
+                        pages::members::MembersPage {}
                     },
                     ActiveView::ManagementConfiguration => rsx! {
                         pages::management::configuration::ManagementConfigurationPage {}

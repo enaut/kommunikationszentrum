@@ -21,16 +21,13 @@ Authenticated members manage their mailing list preferences on the **Abonnements
 
 ## 2. Admin Member Management (Members Page)
 
-Administrators manage member records, linked email addresses, and subscription statuses from the **Mitglieder** (Members) view:
+Administrators use the **Mitglieder** (Members) view to find members and open a dedicated detail page for each account. The member list continues to show the member ID, name, linked email addresses, account status, and active subscriptions.
 
-- **Live Member Search Bar**: A live search bar filters members in real-time across:
-  - Member Number (`account.id`)
-  - Member Name (`account.name`)
-  - Any linked primary or alternative email address (`account_emails`)
-- **Filtered Counter Badge**: Displays `{filtered} / {total}` (e.g. `12 / 150 Mitglieder`), updating dynamically as search queries are entered.
-- **Empty State Feedback**: If no members match the query, a clear notification banner is shown.
-- **Account Email Inspection**: Admins can see all linked email addresses per member, their verification status (`is_verified`), and source (`DjangoSync` vs `Native`).
-- **Adding Member Emails**: Admins can directly register and pre-verify addresses for any account using `admin_add_account_email`.
+- **Live Member Search**: Searches member ID, name, and linked email addresses. The counter shows the number of matching accounts and the total account count.
+- **Member Details**: Select **Details** on a member row to open the admin-only detail page. It displays the member's SpacetimeDB identity and whether that identity is an administrator.
+- **Granting Admin Privileges**: For active accounts that are not already administrators, the detail page offers **Als Admin hinzufügen**. A confirmation dialog identifies the target member and identity before invoking `register_admin_identity`. The action is disabled for inactive accounts. The existing manual identity entry and administrator removal controls remain in **Verwaltung > Einstellungen**.
+- **Email Management**: The member list continues to show linked addresses. On the detail page, administrators can add an address with `admin_add_account_email` or remove an eligible address with `remove_account_email`. The primary address and externally synchronized addresses cannot be removed there.
+- **Subscription Management**: The member list continues to show active subscriptions. On the detail page, administrators can add a manual subscription for an active topic and selected member email using `admin_add_subscription`, or remove an active subscription using `remove_subscription`.
 
 ---
 
