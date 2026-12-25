@@ -6,15 +6,23 @@ use dioxus_bootstrap_css::prelude::*;
 use dioxus_i18n::tid;
 
 use crate::module_bindings::dioxus::{
-    use_reducer_admin_add_account_email, use_reducer_admin_add_subscription,
-    use_reducer_register_admin_identity_then, use_reducer_remove_account_email,
-    use_reducer_remove_subscription, use_subscription, use_table_visible_account_emails,
+    use_reducer_admin_add_account_email_then, use_reducer_admin_add_subscription_then,
+    use_reducer_register_admin_identity_then, use_reducer_remove_account_email_then,
+    use_reducer_remove_subscription, use_reducer_update_account_config, use_subscription,
+    use_table_visible_account_configs, use_table_visible_account_emails,
     use_table_visible_accounts, use_table_visible_admin_identities,
     use_table_visible_message_topics, use_table_visible_subscriptions,
 };
 use crate::module_bindings::{EmailSource, SubscriptionStatus};
 use crate::pages::{is_active_subscription, topic::status_color};
 use crate::router::use_is_admin;
+
+#[derive(Clone, Copy, PartialEq)]
+enum EmailSelection {
+    Default,
+    None,
+    Selected(u64),
+}
 
 /// Admin-only detail and management page for one member.
 #[component]
@@ -25,6 +33,7 @@ pub fn MemberDetailPage(account_id: u64, on_back: EventHandler<()>) -> Element {
         "SELECT * FROM visible_message_topics",
         "SELECT * FROM visible_subscriptions",
         "SELECT * FROM visible_admin_identities",
+        "SELECT * FROM visible_account_configs",
     ]);
 
     let is_admin = use_is_admin();
@@ -33,17 +42,93 @@ pub fn MemberDetailPage(account_id: u64, on_back: EventHandler<()>) -> Element {
     let topics_table = use_table_visible_message_topics();
     let subscriptions_table = use_table_visible_subscriptions();
     let admin_identities = use_table_visible_admin_identities();
+    let account_configs = use_table_visible_account_configs();
 
-    let add_email = use_reducer_admin_add_account_email();
-    let remove_email = use_reducer_remove_account_email();
-    let add_subscription = use_reducer_admin_add_subscription();
+    let (add_email, add_email_result) = use_reducer_admin_add_account_email_then();
+    let (remove_email, remove_email_result) = use_reducer_remove_account_email_then();
+    let update_account_config = use_reducer_update_account_config();
+    let (add_subscription, add_subscription_result) = use_reducer_admin_add_subscription_then();
     let remove_subscription = use_reducer_remove_subscription();
     let (register_admin, register_admin_result) = use_reducer_register_admin_identity_then();
 
     let mut show_admin_confirm = use_signal(|| false);
     let mut new_email = use_signal(String::new);
     let mut selected_topic_id = use_signal(|| 0_u64);
-    let mut selected_email_id = use_signal(|| 0_u64);
+    let mut selected_email = use_signal(|| EmailSelection::Default);
+    let mut is_adding_email = use_signal(|| false);
+    let mut is_adding_subscription = use_signal(|| false);
+    let mut is_removing_email = use_signal(|| false);
+    let mut pending_email_removal: Signal<Option<(String, Option<String>)>> = use_signal(|| None);
+
+    use_effect(move || {
+        if let Some(result) = add_email_result() {
+            is_adding_email.set(false);
+            if result.is_ok() {
+                new_email.set(String::new());
+            }
+        }
+    });
+
+    use_effect(move || {
+        if let Some(result) = add_subscription_result() {
+            is_adding_subscription.set(false);
+            if result.is_ok() {
+                selected_topic_id.set(0);
+                selected_email.set(EmailSelection::Default);
+            }
+        }
+    });
+
+    {
+        let update_account_config = update_account_config.clone();
+        use_effect(move || {
+            if let Some(result) = remove_email_result() {
+                is_removing_email.set(false);
+                if let Some((removed_email, primary_email)) = pending_email_removal() {
+                    pending_email_removal.set(None);
+                    if result.is_ok() {
+                        selected_email.set(EmailSelection::None);
+
+                        if let Some(query) = account_configs()
+                            .into_iter()
+                            .next()
+                            .and_then(|config| config.member_search_query)
+                        {
+                            let normalized_query = query.to_lowercase();
+                            if normalized_query.chars().count() >= 5
+                                && removed_email.to_lowercase().contains(&normalized_query)
+                            {
+                                let (replacement_query, clear_search) = match primary_email {
+                                    Some(email) => (Some(email), false),
+                                    None => (None, true),
+                                };
+                                if let Err(error) = update_account_config(
+                                    None,
+                                    None,
+                                    None,
+                                    false,
+                                    Some(0),
+                                    None,
+                                    replacement_query,
+                                    clear_search,
+                                    None,
+                                    false,
+                                    None,
+                                    None,
+                                    None,
+                                    false,
+                                ) {
+                                    error!(
+                                        "Failed to update member search after email removal: {error:?}"
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        });
+    }
 
     if !is_admin {
         return rsx! {
@@ -80,14 +165,21 @@ pub fn MemberDetailPage(account_id: u64, on_back: EventHandler<()>) -> Element {
         .collect();
     let default_email_id = account_emails
         .iter()
-        .find(|email| email.id == account.primary_email_id)
-        .or_else(|| account_emails.first())
+        .find(|email| email.id == account.primary_email_id && email.is_verified)
+        .or_else(|| account_emails.iter().find(|email| email.is_verified))
         .map(|email| email.id)
         .unwrap_or(0);
-    let effective_email_id = if selected_email_id() == 0 {
-        default_email_id
-    } else {
-        selected_email_id()
+    let effective_email_id = match selected_email() {
+        EmailSelection::Default => default_email_id,
+        EmailSelection::None => 0,
+        EmailSelection::Selected(email_id)
+            if account_emails
+                .iter()
+                .any(|email| email.id == email_id && email.is_verified) =>
+        {
+            email_id
+        }
+        EmailSelection::Selected(_) => 0,
     };
     let member_subscriptions: Vec<_> = subscriptions_table()
         .into_iter()
@@ -217,6 +309,11 @@ pub fn MemberDetailPage(account_id: u64, on_back: EventHandler<()>) -> Element {
                                             let email_id = email.id;
                                             let is_primary = email.id == account.primary_email_id;
                                             let can_remove = email.source != EmailSource::ExternalSync && !is_primary;
+                                            let primary_email = account_emails
+                                                .iter()
+                                                .find(|candidate| candidate.id == account.primary_email_id)
+                                                .map(|primary| primary.email.clone());
+                                            let removed_email = email.email.clone();
                                             let remove_email_for_row = remove_email.clone();
                                             rsx! {
                                                 ListGroupItem { tag: "div", class: "d-flex justify-content-between align-items-center gap-2",
@@ -233,11 +330,15 @@ pub fn MemberDetailPage(account_id: u64, on_back: EventHandler<()>) -> Element {
                                                             color: Color::Danger,
                                                             outline: true,
                                                             size: Size::Sm,
+                                                            disabled: is_removing_email(),
                                                             "aria-label": tid!("members-remove-email"),
                                                             onclick: move |_| {
-                                                                if let Err(error) = remove_email_for_row(email_id) {
-                                                                    error!("Failed to remove email: {error:?}");
+                                                                if is_removing_email() {
+                                                                    return;
                                                                 }
+                                                                pending_email_removal.set(Some((removed_email.clone(), primary_email.clone())));
+                                                                is_removing_email.set(true);
+                                                                remove_email_for_row(email_id);
                                                             },
                                                             Icon { name: "trash" }
                                                         }
@@ -248,25 +349,44 @@ pub fn MemberDetailPage(account_id: u64, on_back: EventHandler<()>) -> Element {
                                     }
                                 }
                             }
+                            if let Some(Ok(())) = remove_email_result() {
+                                Alert { color: Color::Success, class: "mt-3 mb-0", {tid!("members-remove-email-success")} }
+                            }
+                            if let Some(Err(error_message)) = remove_email_result() {
+                                Alert {
+                                    color: Color::Danger,
+                                    class: "mt-3 mb-0",
+                                    {tid!("members-remove-email-error", error: error_message)}
+                                }
+                            }
+                            if let Some(Ok(())) = add_email_result() {
+                                Alert { color: Color::Success, class: "mt-3 mb-0", {tid!("members-add-email-success")} }
+                            }
+                            if let Some(Err(error_message)) = add_email_result() {
+                                Alert {
+                                    color: Color::Danger,
+                                    class: "mt-3 mb-0",
+                                    {tid!("members-add-email-error", error: error_message)}
+                                }
+                            }
                             div { class: "d-flex gap-2 mt-3",
                                 Input {
                                     r#type: "email",
                                     placeholder: tid!("members-add-email-placeholder"),
                                     value: "{new_email}",
+                                    disabled: is_adding_email(),
                                     oninput: move |event: FormEvent| new_email.set(event.value()),
                                 }
                                 Button {
                                     color: Color::Primary,
-                                    disabled: new_email.read().trim().is_empty(),
+                                    disabled: new_email.read().trim().is_empty() || is_adding_email(),
                                     onclick: {
                                         let add_email = add_email.clone();
                                         move |_| {
                                             let email = new_email.read().trim().to_string();
                                             if !email.is_empty() {
-                                                match add_email(account_id, email) {
-                                                    Ok(()) => new_email.set(String::new()),
-                                                    Err(error) => error!("admin_add_account_email failed: {error:?}"),
-                                                }
+                                                is_adding_email.set(true);
+                                                add_email(account_id, email);
                                             }
                                         }
                                     },
@@ -288,6 +408,16 @@ pub fn MemberDetailPage(account_id: u64, on_back: EventHandler<()>) -> Element {
                             }
                         },
                         body: rsx! {
+                            if let Some(Ok(())) = add_subscription_result() {
+                                Alert { color: Color::Success, class: "mb-3", {tid!("members-add-subscription-success")} }
+                            }
+                            if let Some(Err(error_message)) = add_subscription_result() {
+                                Alert {
+                                    color: Color::Danger,
+                                    class: "mb-3",
+                                    {tid!("members-add-subscription-error", error: error_message)}
+                                }
+                            }
                             if member_subscriptions.is_empty() {
                                 p { class: "text-muted", {tid!("members-detail-subscriptions-empty")} }
                             } else {
@@ -337,6 +467,7 @@ pub fn MemberDetailPage(account_id: u64, on_back: EventHandler<()>) -> Element {
                                     FormGroup { label: tid!("members-add-topic"),
                                         Select {
                                             value: "{selected_topic_id}",
+                                            disabled: is_adding_subscription(),
                                             onchange: move |event: FormEvent| {
                                                 if let Ok(id) = event.value().parse::<u64>() {
                                                     selected_topic_id.set(id);
@@ -353,17 +484,26 @@ pub fn MemberDetailPage(account_id: u64, on_back: EventHandler<()>) -> Element {
                                     FormGroup { label: tid!("subscriber-email-label"),
                                         Select {
                                             value: "{effective_email_id}",
-                                            disabled: account_emails.is_empty(),
+                                            disabled: account_emails.is_empty() || is_adding_subscription(),
                                             onchange: move |event: FormEvent| {
                                                 if let Ok(id) = event.value().parse::<u64>() {
-                                                    selected_email_id.set(id);
+                                                    selected_email.set(if id == 0 {
+                                                        EmailSelection::None
+                                                    } else {
+                                                        EmailSelection::Selected(id)
+                                                    });
                                                 }
                                             },
-                                            if account_emails.is_empty() {
-                                                option { value: "0", {tid!("general-none")} }
-                                            } else {
-                                                for email in &account_emails {
-                                                    option { value: "{email.id}", "{email.email}" }
+                                            option { value: "0", {tid!("general-none")} }
+                                            for email in &account_emails {
+                                                option {
+                                                    value: "{email.id}",
+                                                    disabled: !email.is_verified,
+                                                    if email.is_verified {
+                                                        "{email.email}"
+                                                    } else {
+                                                        {tid!("members-email-unverified-option", email: email.email.clone())}
+                                                    }
                                                 }
                                             }
                                         }
@@ -373,7 +513,7 @@ pub fn MemberDetailPage(account_id: u64, on_back: EventHandler<()>) -> Element {
                                     Button {
                                         color: Color::Primary,
                                         class: "w-100",
-                                        disabled: selected_topic_id() == 0 || effective_email_id == 0,
+                                        disabled: selected_topic_id() == 0 || effective_email_id == 0 || is_adding_subscription(),
                                         onclick: {
                                             let add_subscription = add_subscription.clone();
                                             move |_| {
@@ -382,17 +522,13 @@ pub fn MemberDetailPage(account_id: u64, on_back: EventHandler<()>) -> Element {
                                                     return;
                                                 }
                                                 info!("Adding subscription: account={account_id}, email_id={effective_email_id}, topic={topic_id}");
-                                                if let Err(error) = add_subscription(
+                                                is_adding_subscription.set(true);
+                                                add_subscription(
                                                     account_id,
                                                     effective_email_id,
                                                     topic_id,
                                                     SubscriptionStatus::ManuallySubscribed,
-                                                ) {
-                                                    error!("admin_add_subscription failed: {error:?}");
-                                                } else {
-                                                    selected_topic_id.set(0);
-                                                    selected_email_id.set(0);
-                                                }
+                                                );
                                             }
                                         },
                                         Icon { name: "plus-lg", class: "me-1" }
