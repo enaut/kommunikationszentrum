@@ -64,6 +64,8 @@ SPACETIME_SYNC_URL = "http://localhost:3000/v1/database/kommunikation/route/user
 }
 ```
 
+For Django Verteilpunkt syncs, `required: true` makes the primary email's subscription `RequiredSubscribed`. Each synchronized alternative email is subscribed to the same topic as `AutomaticallySubscribed`, so it is not locked as a required subscription.
+
 ---
 
 ## Field Reference
@@ -78,7 +80,7 @@ SPACETIME_SYNC_URL = "http://localhost:3000/v1/database/kommunikation/route/user
 | `user.is_admin` | — | Grants admin privileges when `true`, revokes when `false`. If omitted or `null`, existing admin privileges remain untouched. |
 | `user.emails` | ✓ (upsert) | Array of email objects (`email`, `is_primary`, `is_verified`). Upsert requires exactly one email with `is_primary: true`. Synchronized under `EmailSource::ExternalSync` with the declared `is_verified` status. |
 | `user.groups` | — | External group names. Each group adds an automatic subscription when it uniquely matches, case-insensitively, the local part of an active existing topic address; the address domain is ignored. Missing or ambiguous matches are skipped. This field does not create topics or unsubscribe users when they leave a group, and existing manual subscription states are preserved. |
-| `user.topics` | — | Mailing-list topics the account should be subscribed to. Subscriptions are created or activated only for provisioned topics unless top-level `create_missing_topics` is `true`. Missing or unprovisioned topics are skipped by default; their presence in the request alone does not create a list. May specify `categories` (e.g. `["Verteilpunkt"]`) and `default_permission` (`"read"` or `"write"`). |
+| `user.topics` | — | Mailing-list topics the account should be subscribed to. Subscriptions are created or activated only for provisioned topics unless top-level `create_missing_topics` is `true`. Missing or unprovisioned topics are skipped by default; their presence in the request alone does not create a list. `required: true` applies to the primary email; synchronized alternative emails are subscribed as `AutomaticallySubscribed`. May specify `categories` (e.g. `["Verteilpunkt"]`) and `default_permission` (`"read"` or `"write"`). |
 | `user.unsubscribe_topic_emails` | — | Email addresses of topics whose subscription should be deactivated for this account. Deactivates all active subscriptions of that account for the topic. |
 
 ---

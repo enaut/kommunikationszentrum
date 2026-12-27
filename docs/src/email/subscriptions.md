@@ -71,9 +71,9 @@ pub struct AccountEmail {
 
 | Status | Origin | Active? | Sync Can Deactivate? | User Can Remove? |
 |---|---|---|---|---|
-| `AutomaticallySubscribed` | Django webhook sync | Yes | Yes (`AutomaticallyUnsubscribed`) | Yes (`ManuallyUnsubscribed`) |
+| `AutomaticallySubscribed` | Django webhook sync (e.g. alternative email on an assigned Verteilpunkt, or group match) | Yes | Yes (`AutomaticallyUnsubscribed`) | Yes (`ManuallyUnsubscribed`) |
 | `AutomaticallyUnsubscribed` | Django webhook sync | No | No (sync can reactivate) | Yes (`ManuallySubscribed`) |
-| `RequiredSubscribed` | Django sync (e.g. assigned Verteilpunkt) | Yes | Only when Django removes assignment | No (protected) |
+| `RequiredSubscribed` | Django sync (primary email on an assigned Verteilpunkt) | Yes | Only when Django removes assignment | No (protected) |
 | `ManuallySubscribed` | User or Admin via UI | Yes | No (protected from sync overrides) | Yes |
 | `ManuallyUnsubscribed` | User or Admin via UI | No | No (protected from sync overrides) | Yes |
 | `LinkUnsubscribed` | RFC 8058 One-Click link | No | No (protected from sync overrides) | Yes (can resubscribe in UI) |

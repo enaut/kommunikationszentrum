@@ -57,6 +57,8 @@ python src/manage.py sync_users_to_spacetimedb --all-verteilpunkte
 
 With VP selectors, the command syncs only active users assigned to the selected VP set and sends only those selected memberships. `--all-verteilpunkte` selects VPs assigned in the current year. Without either selector, the command syncs all active users but does not add or remove VP memberships. `--limit N` limits the number of users processed.
 
+For each synchronized VP topic, the member's primary email gets `RequiredSubscribed`; each synchronized alternative email gets `AutomaticallySubscribed`. Alternative-email subscriptions are not protected as required subscriptions. Use `--all-verteilpunkte` to apply current-year memberships, including these alternative-email subscriptions, to existing active members.
+
 Before syncing users, the command checks each selected list through `/topic-status`. A list is considered present only when provisioned on the target Stalwart server. For every missing list, the command asks `Create Verteilpunkt mailing list ...? [y/N]`. It collects all answers before creating any lists. An affirmative answer provisions that list; a negative answer skips that VP's membership updates while still syncing the selected members' core user data. If a missing list requires approval and the command has no interactive terminal, it exits before syncing users or creating lists. Use `--dry-run` to inspect the plan first.
 
 ### User synchronization flow

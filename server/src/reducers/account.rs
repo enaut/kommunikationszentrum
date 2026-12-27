@@ -7,6 +7,21 @@ use crate::models::delivery::*;
 use crate::models::topic::{subscription_unsubscribe_tokens, subscriptions};
 use crate::services::sender::EnvAccess;
 
+fn topic_subscription_targets(
+    primary_email_id: u64,
+    alternative_email_ids: &[u64],
+    primary_required: bool,
+) -> Vec<(u64, bool)> {
+    std::iter::once((primary_email_id, primary_required))
+        .chain(
+            alternative_email_ids
+                .iter()
+                .copied()
+                .map(|email_id| (email_id, false)),
+        )
+        .collect()
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct SyncedEmail {
     pub email: String,
@@ -659,32 +674,53 @@ pub(crate) fn do_sync_user(
                     }
                 }
 
+                let alternative_email_ids: Vec<u64> = data
+                    .emails
+                    .iter()
+                    .filter(|email| !email.is_primary)
+                    .filter_map(|synced| {
+                        ctx.db
+                            .account_emails()
+                            .account_id()
+                            .filter(&final_account_id)
+                            .find(|email| email.email == synced.email)
+                            .map(|email| email.id)
+                    })
+                    .collect();
+
                 for topic in data.topics {
                     let topic_email = topic.email_address.clone();
-                    match crate::reducers::topics::do_add_and_subscribe_topic(
-                        ctx,
-                        final_account_id,
+                    for (account_email_id, required) in topic_subscription_targets(
                         primary_email_id,
-                        topic.name,
-                        topic.email_address,
-                        topic.description,
-                        topic.visibility,
-                        topic.categories,
+                        &alternative_email_ids,
                         topic.required,
-                        topic.default_permission,
-                        require_provisioned_topics,
                     ) {
-                        Ok(true) => {}
-                        Ok(false) => log::info!(
-                            "Skipping subscription sync for unprovisioned topic '{}'",
-                            topic_email
-                        ),
-                        Err(e) => log::error!(
-                            "Failed to add/subscribe topic '{}' for account {}: {}",
-                            topic_email,
-                            data.external_id,
-                            e
-                        ),
+                        match crate::reducers::topics::do_add_and_subscribe_topic(
+                            ctx,
+                            final_account_id,
+                            account_email_id,
+                            topic.name.clone(),
+                            topic.email_address.clone(),
+                            topic.description.clone(),
+                            topic.visibility.clone(),
+                            topic.categories.clone(),
+                            required,
+                            topic.default_permission.clone(),
+                            require_provisioned_topics,
+                        ) {
+                            Ok(true) => {}
+                            Ok(false) => log::info!(
+                                "Skipping subscription sync for unprovisioned topic '{}'",
+                                topic_email
+                            ),
+                            Err(e) => log::error!(
+                                "Failed to add/subscribe topic '{}' for account {} and email id {}: {}",
+                                topic_email,
+                                data.external_id,
+                                account_email_id,
+                                e
+                            ),
+                        }
                     }
                 }
 
@@ -1375,6 +1411,14 @@ pub fn set_theme_and_lang(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn topic_subscriptions_require_only_the_primary_email() {
+        assert_eq!(
+            topic_subscription_targets(10, &[11, 12], true),
+            vec![(10, true), (11, false), (12, false)]
+        );
+    }
 
     #[test]
     fn test_user_sync_data_payload_shape() {
