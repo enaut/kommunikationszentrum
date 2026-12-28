@@ -73,7 +73,7 @@ pub struct AccountEmail {
 |---|---|---|---|---|
 | `AutomaticallySubscribed` | Django webhook sync (e.g. alternative email on an assigned or responsible Verteilpunkt, or group match) | Yes | Yes (`AutomaticallyUnsubscribed`) | Yes (`ManuallyUnsubscribed`) |
 | `AutomaticallyUnsubscribed` | Django webhook sync | No | No (sync can reactivate) | Yes (`ManuallySubscribed`) |
-| `RequiredSubscribed` | Django sync (primary email on an assigned or responsible Verteilpunkt) | Yes | Only when Django removes membership and responsibility | No (protected) |
+| `RequiredSubscribed` | Django sync (primary email on an assigned or responsible Verteilpunkt) | Yes | Only for sync-managed rows, when Django removes both membership and responsibility | No (protected) |
 | `ManuallySubscribed` | User or Admin via UI | Yes | No (protected from sync overrides) | Yes |
 | `ManuallyUnsubscribed` | User or Admin via UI | No | No (protected from sync overrides) | Yes |
 | `LinkUnsubscribed` | RFC 8058 One-Click link | No | No (protected from sync overrides) | Yes (can resubscribe in UI) |
@@ -90,7 +90,7 @@ Every subscription has an associated `SubscriptionPermission`:
 
 Administrators can adjust a subscription's permission at any time using the `update_subscription_permission` reducer, including promoting users to `Moderate` or demoting them. Topic moderators can also update other subscribers between `Read` and `Write`, but cannot grant or revoke `Moderate` status.
 
-For Django Verteilpunkt syncs, the responsible person receives `Moderate` on each email subscription for that VP, including alternative addresses. This per-account grant does not change the topic's `default_permission`. It is additive: sync does not revoke `Moderate` when the person stops being responsible but remains subscribed as a member. If they are neither a member nor responsible, sync deactivates the VP subscriptions, ending their effective moderation access.
+For Django Verteilpunkt syncs, the responsible person receives `Moderate` on each email subscription for that VP, including alternative addresses. This per-account grant does not change the topic's `default_permission`. It is additive: sync does not revoke `Moderate` when the person stops being responsible but remains subscribed as a member. If they are neither a member nor responsible, sync deactivates their sync-managed VP subscriptions. Manually subscribed addresses are preserved and may retain effective moderation access.
 
 ---
 
