@@ -619,6 +619,17 @@ pub(crate) fn sync_topic_categories(
     Ok(())
 }
 
+fn apply_sync_moderator_grant(
+    current: SubscriptionPermission,
+    moderator: bool,
+) -> SubscriptionPermission {
+    if moderator {
+        SubscriptionPermission::Moderate
+    } else {
+        current
+    }
+}
+
 pub(crate) fn do_add_and_subscribe_topic(
     ctx: &ReducerContext,
     subscriber_account_id: u64,
@@ -629,6 +640,7 @@ pub(crate) fn do_add_and_subscribe_topic(
     visibility: String,
     categories: Option<Vec<String>>,
     required: bool,
+    moderator: bool,
     default_permission: Option<String>,
     require_provisioned_topic: bool,
 ) -> Result<bool, String> {
@@ -692,7 +704,7 @@ pub(crate) fn do_add_and_subscribe_topic(
         sync_topic_categories(ctx, topic.id, categories)?;
     }
 
-    do_add_subscription(
+    let mut subscription = do_add_subscription(
         ctx,
         subscriber_account_id,
         account_email_id,
@@ -704,6 +716,11 @@ pub(crate) fn do_add_and_subscribe_topic(
         },
         false, // force=false: sync path must not overwrite manual/link-unsubscribed status
     )?;
+    let permission = apply_sync_moderator_grant(subscription.permission, moderator);
+    if permission != subscription.permission {
+        subscription.permission = permission;
+        ctx.db.subscriptions().id().update(subscription);
+    }
     Ok(true)
 }
 
@@ -743,6 +760,7 @@ pub fn add_and_subscribe_topic(
         description,
         visibility_str,
         None,
+        false,
         false,
         None,
         false,
@@ -1162,6 +1180,22 @@ pub fn provision_all_unprovisioned_topics(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sync_moderator_grants_are_additive_and_never_demote() {
+        assert_eq!(
+            apply_sync_moderator_grant(SubscriptionPermission::Write, true),
+            SubscriptionPermission::Moderate
+        );
+        assert_eq!(
+            apply_sync_moderator_grant(SubscriptionPermission::Moderate, false),
+            SubscriptionPermission::Moderate
+        );
+        assert_eq!(
+            apply_sync_moderator_grant(SubscriptionPermission::Read, false),
+            SubscriptionPermission::Read
+        );
+    }
 
     fn test_topic(email_address: &str, active: bool) -> MessageTopic {
         MessageTopic {

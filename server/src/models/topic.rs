@@ -129,6 +129,10 @@ pub struct TopicSyncData {
     pub categories: Option<Vec<String>>,
     #[serde(default)]
     pub required: bool,
+    /// Adds moderator permission to this user's subscriptions without changing
+    /// the topic-wide default permission. A false or omitted value never demotes.
+    #[serde(default)]
+    pub moderator: bool,
     #[serde(default)]
     pub default_permission: Option<String>,
 }
@@ -280,6 +284,7 @@ mod tests {
             "description": "Verteilpunkt Nord",
             "categories": ["Verteilpunkt"],
             "required": true,
+            "moderator": true,
             "default_permission": "write"
         }"#;
 
@@ -288,6 +293,7 @@ mod tests {
         assert_eq!(data.email_address, "vp-nord@solawi.org");
         assert_eq!(data.categories, Some(vec!["Verteilpunkt".to_string()]));
         assert!(data.required);
+        assert!(data.moderator);
         assert_eq!(data.default_permission.as_deref(), Some("write"));
         assert_eq!(
             SubscriptionPermission::parse(data.default_permission.as_deref().unwrap()).unwrap(),

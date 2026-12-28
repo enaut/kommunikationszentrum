@@ -26,6 +26,6 @@ Subscriptions track synchronized assignments, member choices, and one-click unsu
 {{#include database-schema-subscription-lifecycle.d2}}
 ```
 
-Django assigns `RequiredSubscribed` to the primary email for assigned Verteilpunkt topics; synchronized alternative emails receive `AutomaticallySubscribed` for those topics. Synchronization does not overwrite manual or link-unsubscribe states, and a member cannot remove a required subscription through a list-unsubscribe link.
+Django assigns `RequiredSubscribed` to the primary email for Verteilpunkt topics when the account is a current member or the VP's responsible person; synchronized alternative emails receive `AutomaticallySubscribed`. A responsible person also receives per-subscription `Moderate` permission for that topic, without changing its default permission. Sync does not revoke that permission while the person remains subscribed. When they are neither a member nor responsible, sync deactivates their sync-managed subscriptions; manually subscribed addresses are preserved and may retain effective moderation access. Synchronization does not overwrite manual or link-unsubscribe states, and a member cannot remove a required subscription through a list-unsubscribe link.
 
 Tables remain private. Public views expose caller-specific member and administrator data; only administrators can read JMAP delivery and event status. See the [client visibility diagram](./database-schema-client-views.d2).

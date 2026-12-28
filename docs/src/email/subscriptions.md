@@ -9,7 +9,7 @@ The subscription system enables:
 - **Multi-Email per Account**: Accounts can register multiple email addresses (`AccountEmail`), each verified independently.
 - **Shared Email Support**: Multiple accounts can share the same email address (e.g. family or organizational accounts), with indexed lookup `(account_id, email)`.
 - **Multi-Email Subscriptions**: An account can maintain distinct active subscriptions to the same topic for different email addresses.
-- **Role-Based Permissions**: Subscriptions support granular `Read` and `Write` permissions.
+- **Role-Based Permissions**: Subscriptions support granular `Read`, `Write`, and `Moderate` permissions.
 - **Sync & Requirement Protection**: Distinguishes between automated Django syncs, mandatory pickup-point requirements (`RequiredSubscribed`), and explicit user/admin actions.
 - **One-Click Unsubscribe**: Cryptographic tokens (`SubscriptionUnsubscribeToken`) support RFC 8058 one-click unsubscription.
 
@@ -71,9 +71,9 @@ pub struct AccountEmail {
 
 | Status | Origin | Active? | Sync Can Deactivate? | User Can Remove? |
 |---|---|---|---|---|
-| `AutomaticallySubscribed` | Django webhook sync (e.g. alternative email on an assigned Verteilpunkt, or group match) | Yes | Yes (`AutomaticallyUnsubscribed`) | Yes (`ManuallyUnsubscribed`) |
+| `AutomaticallySubscribed` | Django webhook sync (e.g. alternative email on an assigned or responsible Verteilpunkt, or group match) | Yes | Yes (`AutomaticallyUnsubscribed`) | Yes (`ManuallyUnsubscribed`) |
 | `AutomaticallyUnsubscribed` | Django webhook sync | No | No (sync can reactivate) | Yes (`ManuallySubscribed`) |
-| `RequiredSubscribed` | Django sync (primary email on an assigned Verteilpunkt) | Yes | Only when Django removes assignment | No (protected) |
+| `RequiredSubscribed` | Django sync (primary email on an assigned or responsible Verteilpunkt) | Yes | Only for sync-managed rows, when Django removes both membership and responsibility | No (protected) |
 | `ManuallySubscribed` | User or Admin via UI | Yes | No (protected from sync overrides) | Yes |
 | `ManuallyUnsubscribed` | User or Admin via UI | No | No (protected from sync overrides) | Yes |
 | `LinkUnsubscribed` | RFC 8058 One-Click link | No | No (protected from sync overrides) | Yes (can resubscribe in UI) |
@@ -89,6 +89,8 @@ Every subscription has an associated `SubscriptionPermission`:
 - **`SubscriptionPermission::Moderate`**: The subscriber receives all topic emails, is authorized to send emails to the topic address, and has moderation privileges over that specific topic (viewing the topic in the admin app, modifying topic metadata/categories, and managing topic subscribers).
 
 Administrators can adjust a subscription's permission at any time using the `update_subscription_permission` reducer, including promoting users to `Moderate` or demoting them. Topic moderators can also update other subscribers between `Read` and `Write`, but cannot grant or revoke `Moderate` status.
+
+For Django Verteilpunkt syncs, the responsible person receives `Moderate` on each email subscription for that VP, including alternative addresses. This per-account grant does not change the topic's `default_permission`. It is additive: sync does not revoke `Moderate` when the person stops being responsible but remains subscribed as a member. If they are neither a member nor responsible, sync deactivates their sync-managed VP subscriptions. Manually subscribed addresses are preserved and may retain effective moderation access.
 
 ---
 

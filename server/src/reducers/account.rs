@@ -705,6 +705,7 @@ pub(crate) fn do_sync_user(
                             topic.visibility.clone(),
                             topic.categories.clone(),
                             required,
+                            topic.moderator,
                             topic.default_permission.clone(),
                             require_provisioned_topics,
                         ) {
@@ -1460,6 +1461,7 @@ mod tests {
         assert!(!data.emails[1].is_verified);
         assert_eq!(data.topics.len(), 1);
         assert_eq!(data.topics[0].name, "VP Süd");
+        assert!(!data.topics[0].moderator);
         assert_eq!(
             data.topics[0].categories,
             Some(vec!["Verteilpunkt".to_string()])
