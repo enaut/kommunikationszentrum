@@ -9,6 +9,7 @@
 - [Setup & Installation](./setup/installation.md)
   - [Prerequisites](./setup/prerequisites.md)
   - [Development Environment](./setup/development-environment.md)
+  - [Container Test Environment](./setup/container-demo.md)
   - [Configuration](./setup/configuration.md)
   - [Component Installation](./setup/component-installation.md)
     - [SpacetimeDB Server](./setup/spacetimedb-server.md)

@@ -28,3 +28,5 @@ Cargo.lock
 /profiles/*
 !/profiles/example/
 !/profiles/example/**
+!/profiles/demo-container/
+!/profiles/demo-container/**

@@ -11,7 +11,6 @@ import tomllib
 from pathlib import Path
 from urllib.parse import urlsplit
 
-
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_PROFILE = "example"
 DEFAULT_MODULE_NAME = "kommunikation"
@@ -85,7 +84,11 @@ def profile_environment(profile: dict) -> tuple[str, dict[str, str]]:
 def _server_description(arguments: list[str]) -> str:
     for index, argument in enumerate(arguments):
         if argument in {"-s", "--server"}:
-            return arguments[index + 1] if index + 1 < len(arguments) else "(missing value)"
+            return (
+                arguments[index + 1]
+                if index + 1 < len(arguments)
+                else "(missing value)"
+            )
         if argument.startswith("--server="):
             return argument.partition("=")[2]
     return "the local default server"
@@ -103,7 +106,9 @@ def main() -> int:
         print("The module path is selected by this wrapper.", file=sys.stderr)
         return 2
 
-    profile_name = os.environ.get("APP_PROFILE", DEFAULT_PROFILE).strip() or DEFAULT_PROFILE
+    profile_name = (
+        os.environ.get("APP_PROFILE", DEFAULT_PROFILE).strip() or DEFAULT_PROFILE
+    )
     if Path(profile_name).name != profile_name:
         print("APP_PROFILE must be a profile directory name.", file=sys.stderr)
         return 2
@@ -114,20 +119,31 @@ def main() -> int:
             profile = tomllib.load(profile_file)
         module_name, profile_values = profile_environment(profile)
     except (OSError, tomllib.TOMLDecodeError, ValueError) as error:
-        print(f"Failed to load publish profile {profile_path}: {error}", file=sys.stderr)
+        print(
+            f"Failed to load publish profile {profile_path}: {error}",
+            file=sys.stderr,
+        )
         return 2
 
     env = os.environ.copy()
     env["APP_PROFILE"] = profile_name
     env.update(profile_values)
-    command = [
-        "spacetime",
-        "publish",
-        "--module-path",
-        str(ROOT / "server"),
-        module_name,
-        *arguments,
-    ]
+    command = ["spacetime"]
+    spacetime_root_dir = env.get("SPACETIME_ROOT_DIR")
+    if spacetime_root_dir:
+        command.append(f"--root-dir={spacetime_root_dir}")
+    spacetime_config_path = env.get("SPACETIME_CONFIG_PATH")
+    if spacetime_config_path:
+        command.extend(["--config-path", spacetime_config_path])
+    command.extend(
+        [
+            "publish",
+            "--module-path",
+            str(ROOT / "server"),
+            module_name,
+            *arguments,
+        ]
+    )
 
     print(
         f"Publishing profile {profile_name!r} as module {module_name!r} "

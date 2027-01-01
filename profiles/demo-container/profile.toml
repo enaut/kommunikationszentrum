@@ -1,0 +1,63 @@
+# Local container-test configuration. All endpoints are loopback-only on the host.
+
+[spacetimedb]
+uri = "http://127.0.0.1:3000"
+module_name = "kommunikation"
+
+[mail]
+jmap_dispatch_enabled = false
+system_jmap_username = ""
+system_jmap_password = ""
+
+[server]
+frontend_base_url = "http://127.0.0.1:8080"
+
+[oauth]
+# The host browser accesses Django here. The SpacetimeDB container network
+# namespace runs a local proxy on this address and forwards it to SolaWi.
+issuer_url = "http://127.0.0.1:8000/o"
+client_id = "admin-app"
+redirect_uri = "http://127.0.0.1:8080/callback"
+scope = "openid profile email"
+
+[brand]
+name = "Kommunikationszentrum"
+page_title = "Kommunikationszentrum Admin"
+icon = "envelope-fill"
+favicon = "/assets/favicon.ico"
+
+[brand.theme.colors]
+primary = "#0d6efd"
+secondary = "#6c757d"
+success = "#198754"
+info = "#0dcaf0"
+warning = "#ffc107"
+danger = "#dc3545"
+light = "#f8f9fa"
+dark = "#212529"
+
+[brand.theme.surfaces]
+body_bg = "#ffffff"
+body_color = "#212529"
+secondary_bg = "#f8f9fa"
+secondary_color = "#495057"
+border_color = "#dee2e6"
+
+[brand.theme.dark.colors]
+primary = "#3d8bfd"
+secondary = "#a7acb1"
+success = "#20c997"
+info = "#3dd5f3"
+warning = "#ffda6a"
+danger = "#ea868f"
+light = "#343a40"
+dark = "#121416"
+
+[brand.theme.dark.surfaces]
+body_bg = "#121416"
+body_color = "#e9ecef"
+secondary_bg = "#1f2327"
+secondary_color = "#adb5bd"
+border_color = "#373b3e"
+link_color = "#6ea8fe"
+link_hover_color = "#9ec5fe"
