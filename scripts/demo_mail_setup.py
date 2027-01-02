@@ -16,11 +16,12 @@ from pathlib import Path
 from typing import Any
 
 DATA_DIR = Path("/demo-data")
-STALWART_ETC_DIR = Path("/stalwart-etc")
 STATE_PATH = DATA_DIR / "stalwart-demo.json"
 RECOVERY_PASSWORD_PATH = DATA_DIR / "stalwart-recovery-password"
-CONFIG_PATH = STALWART_ETC_DIR / "config.json"
 STALWART_URL = os.environ.get("STALWART_INTERNAL_URL", "http://stalwart:8080").rstrip("/")
+STALWART_MODULE_JMAP_URL = os.environ.get(
+    "STALWART_MODULE_JMAP_URL", STALWART_URL
+).rstrip("/")
 STALWART_PUBLIC_URL = os.environ.get(
     "STALWART_PUBLIC_URL", "http://127.0.0.1:8093"
 ).rstrip("/")
@@ -33,6 +34,7 @@ MODULE_NAME = os.environ.get("MODULE_NAME", "kommunikation")
 
 JMAP_CORE = "urn:ietf:params:jmap:core"
 JMAP_MAIL = "urn:ietf:params:jmap:mail"
+JMAP_SUBMISSION = "urn:ietf:params:jmap:submission"
 JMAP_STALWART = "urn:stalwart:jmap"
 DEMO_DOMAIN = "demo.test"
 ADMIN_EMAIL = f"admin@{DEMO_DOMAIN}"
@@ -64,6 +66,10 @@ def read_state() -> dict[str, Any]:
 
 def save_state(state: dict[str, Any]) -> None:
     write_json(STATE_PATH, state)
+
+
+def is_bootstrapped() -> bool:
+    return bool(read_state().get("admin_password"))
 
 
 def read_secret(path: Path) -> str:
@@ -166,7 +172,7 @@ def wait_for_stalwart(timeout: int = 120) -> None:
 
 
 def bootstrap() -> None:
-    if CONFIG_PATH.exists():
+    if is_bootstrapped():
         return
     recovery_password = read_secret(RECOVERY_PASSWORD_PATH)
     result = jmap(
@@ -331,7 +337,7 @@ def ensure_identity(email: str, display_name: str, password: str) -> None:
         "Identity/get",
         {"accountId": account_id, "ids": None, "properties": ["email", "name"]},
         authorization=authorization,
-        capabilities=(JMAP_CORE, JMAP_MAIL),
+        capabilities=(JMAP_CORE, JMAP_MAIL, JMAP_SUBMISSION),
     )
     if any(identity.get("email") == email for identity in result.get("list", [])):
         return
@@ -342,14 +348,52 @@ def ensure_identity(email: str, display_name: str, password: str) -> None:
             "create": {"demo": {"name": display_name, "email": email}},
         },
         authorization=authorization,
-        capabilities=(JMAP_CORE, JMAP_MAIL),
+        capabilities=(JMAP_CORE, JMAP_MAIL, JMAP_SUBMISSION),
     )
 
 
+def ensure_https_listener(api_authorization: str) -> None:
+    listener_ids = query_ids(
+        "NetworkListener", {"name": "https"}, authorization=api_authorization
+    )
+    if len(listener_ids) > 1:
+        raise RuntimeError("Multiple Stalwart HTTPS listeners are configured")
+
+    listener = {
+        "bind": {"0.0.0.0:443": True},
+        "protocol": "http",
+        "useTls": True,
+        "implicitTls": True,
+        "overrideProxyTrustedNetworks": {},
+        "tlsDisableCipherSuites": {},
+        "tlsDisableGroups": {},
+        "tlsDisableProtocols": {},
+    }
+    if listener_ids:
+        jmap(
+            "x:NetworkListener/set",
+            {"update": {listener_ids[0]: listener}},
+            authorization=api_authorization,
+        )
+    else:
+        jmap(
+            "x:NetworkListener/set",
+            {"create": {"demo_https": {"name": "https", **listener}}},
+            authorization=api_authorization,
+        )
+
+
 def configure_server(api_authorization: str) -> None:
+    ensure_https_listener(api_authorization)
+
     jmap(
         "x:Authentication/set",
-        {"update": {"singleton": {"minPasswordStrength": "one"}}},
+        {"update": {"singleton": {"minPasswordStrength": "zero"}}},
+        authorization=api_authorization,
+    )
+    jmap(
+        "x:Action/set",
+        {"create": {"demo": {"@type": "ReloadSettings"}}},
         authorization=api_authorization,
     )
     jmap(
@@ -397,7 +441,7 @@ def configure() -> None:
 def spacetime_call(*arguments: str) -> None:
     cli_root = os.environ.get("SPACETIME_ROOT_DIR", "/opt/spacetime")
     cli_config = os.environ.get("SPACETIME_CONFIG_PATH", "/demo-data/cli.toml")
-    subprocess.run(
+    completed = subprocess.run(
         [
             "spacetime",
             f"--root-dir={cli_root}",
@@ -410,8 +454,20 @@ def spacetime_call(*arguments: str) -> None:
             MODULE_NAME,
             *arguments,
         ],
-        check=True,
+        capture_output=True,
+        text=True,
     )
+    sys.stdout.write(completed.stdout)
+    sys.stderr.write(completed.stderr)
+    if completed.returncode != 0:
+        raise RuntimeError(f"SpacetimeDB CLI call failed with exit code {completed.returncode}")
+
+    try:
+        result = json.loads(completed.stdout)
+    except json.JSONDecodeError:
+        return
+    if isinstance(result, list) and len(result) > 1 and result[0] == 1:
+        raise RuntimeError(f"SpacetimeDB call failed: {result[1]}")
 
 
 def ensure_mta_hook(state: dict[str, Any], api_authorization: str) -> None:
@@ -443,7 +499,10 @@ def ensure_mta_hook(state: dict[str, Any], api_authorization: str) -> None:
         "stages": {"connect": True, "data": True},
         "httpAuth": {
             "@type": "Bearer",
-            "bearerToken": state["mta_hook_token"],
+            "bearerToken": {
+                "@type": "Value",
+                "secret": state["mta_hook_token"],
+            },
         },
         "tempFailOnError": True,
     }
@@ -472,7 +531,7 @@ def configure_spacetime() -> None:
     api_token = state.get("api_token")
     if not api_token:
         raise RuntimeError("The Stalwart API key is missing; complete mail server setup first")
-    spacetime_call("set_stalwart_config", f"{STALWART_URL}/jmap", api_token)
+    spacetime_call("set_stalwart_config", f"{STALWART_MODULE_JMAP_URL}/jmap", api_token)
     spacetime_call("sync_stalwart_domains")
     ensure_mta_hook(state, f"Bearer {api_token}")
     print("Connected SpacetimeDB to Stalwart, synchronized demo.test, and enabled its MTA hook.")
@@ -490,7 +549,7 @@ def main() -> int:
         if command == "recovery-password":
             password_file()
         elif command == "needs-bootstrap":
-            print("true" if not CONFIG_PATH.exists() else "false")
+            print("false" if is_bootstrapped() else "true")
         elif command == "wait":
             wait_for_stalwart()
         elif command == "bootstrap":
