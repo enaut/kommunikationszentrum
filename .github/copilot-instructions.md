@@ -107,6 +107,10 @@ Allways use `dx` or the vscode task "Start Admin Web UI", Do not use `cargo` com
 
 The Kommunikationszentrum is a distributed email management system for the SoLaWi project. Outbound delivery runs in the SpacetimeDB module; there is no separate sender worker.
 
+### Local container demo
+
+`./run-demo.sh up --solawis-dir /path/to/solawispielplatz` starts both demo stacks in detached containers and enables SolaWi user synchronization; the explicit checkout path is required because the repositories may be in separate worktrees. Without `--solawis-dir`, `up` starts only the Kommunikationszentrum stack. The coordinator persists the `sync-user` webhook token in a host-local state file with mode `0600`, passes it to SolaWi without displaying it, and reuses it on restarts. Coordinated `down` preserves the token, `reset` rotates it while resetting both stacks, and `remove` deletes it. Stalwart serves its WebUI through a loopback-only HTTPS endpoint at `https://localhost:8443` with its generated self-signed `localhost` certificate; the browser trust warning must be accepted for this local demo. The plain-HTTP Stalwart port is for local API access, not WebUI sign-in. This demo uses the reserved `demo.test` domain, loopback-only host ports, and a local-only Stalwart outbound route. The helper provisions demo mailboxes, an HTTPS listener, and the MTA hook automatically. It builds an isolated SpacetimeDB `v2.19.0` runtime with the pinned private-egress allowlist change from upstream PR #6796, scoped to the `kommunikation` database and Stalwart's exact container IP on port `8080`. This custom runtime is only for the local demo; do not use it on a shared or production server. These are test services only; the production architecture below continues to treat Stalwart as an externally operated dependency. Bulwark is only part of the local demo.
+
 ## Component Overview
 
 ```
