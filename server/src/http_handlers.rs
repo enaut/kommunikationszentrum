@@ -240,7 +240,7 @@ fn user_sync_handler(ctx: &mut HandlerContext, request: HttpRequest) -> HttpResp
     }
 
     let body_bytes: Vec<u8> = request.into_body().into_bytes().into();
-    let mut payload: UserSyncPayload = match serde_json::from_slice(&body_bytes) {
+    let payload: UserSyncPayload = match serde_json::from_slice(&body_bytes) {
         Ok(p) => p,
         Err(_) => return json_response(400, json!({"error":"invalid JSON"})),
     };
