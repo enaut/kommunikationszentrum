@@ -5,7 +5,7 @@ uri = "http://127.0.0.1:3000"
 module_name = "kommunikation"
 
 [mail]
-jmap_dispatch_enabled = false
+jmap_dispatch_enabled = true
 system_jmap_username = ""
 system_jmap_password = ""
 

@@ -107,6 +107,10 @@ Allways use `dx` or the vscode task "Start Admin Web UI", Do not use `cargo` com
 
 The Kommunikationszentrum is a distributed email management system for the SoLaWi project. Outbound delivery runs in the SpacetimeDB module; there is no separate sender worker.
 
+### Local container demo
+
+`./run-demo.sh up` starts local Stalwart and Bulwark containers alongside SpacetimeDB and the Admin UI. This demo uses the reserved `demo.test` domain, loopback-only host ports, and a local-only Stalwart outbound route. The helper provisions demo mailboxes and the MTA hook automatically. These are test services only; the production architecture below continues to treat Stalwart as an externally operated dependency. Bulwark is only part of the local demo.
+
 ## Component Overview
 
 ```

@@ -1,6 +1,10 @@
 # Stalwart MTA Setup
 
-The Kommunikationszentrum integrates with the Stalwart MTA (Mail Transfer Agent) to handle inbound email via HTTP webhooks, outbound delivery via SMTP submission with per-topic app passwords, and domain/mailbox provisioning via the JMAP REST API.
+The Kommunikationszentrum integrates with Stalwart to handle inbound email through HTTP MTA hooks, outbound delivery through JMAP submission with per-topic app passwords, and domain/mailbox provisioning through the JMAP management API.
+
+### Local container demo
+
+The [container test environment](../setup/container-demo.md) starts a separate local Stalwart and Bulwark instance. It automatically provisions the `demo.test` domain, seven SolaWi fixture mailboxes, an internal API key, the local-only outbound route, and the MTA hook. It exposes Stalwart's HTTP admin/JMAP listener at `127.0.0.1:8093` and Bulwark at `127.0.0.1:8180`; other mail protocol ports are not published. The generated service credentials are kept in the per-instance demo data volume. These local settings do not change the production deployment described below.
 
 ---
 

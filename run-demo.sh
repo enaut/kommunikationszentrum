@@ -4,10 +4,16 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT="kommunikation-demo"
 SPACETIME_IMAGE="${SPACETIME_IMAGE:-clockworklabs/spacetime:latest}"
+STALWART_IMAGE="${STALWART_IMAGE:-stalwartlabs/stalwart:v1}"
+BULWARK_IMAGE="${BULWARK_IMAGE:-ghcr.io/bulwarkmail/webmail:1}"
 SPACETIME_SERVER="http://127.0.0.1:3000"
 DEMO_NETWORK="${DEMO_NETWORK-solawis-kommunikation-demo}"
 COMMUNICATION_NETWORK_ALIAS="${COMMUNICATION_NETWORK_ALIAS-kommunikationszentrum}"
 SOLAWIS_NETWORK_ALIAS="${SOLAWIS_NETWORK_ALIAS-solawispielplatz}"
+STALWART_NETWORK_ALIAS="${STALWART_NETWORK_ALIAS-stalwart}"
+BULWARK_NETWORK_ALIAS="${BULWARK_NETWORK_ALIAS-bulwark}"
+STALWART_PORT="${STALWART_PORT:-8093}"
+BULWARK_PORT="${BULWARK_PORT:-8180}"
 
 select_engine() {
     if [[ -n "${CONTAINER_ENGINE:-}" ]]; then
@@ -79,15 +85,21 @@ RESOURCE_PREFIX="${PROJECT}-${REPO_HASH}-${INSTANCE_KEY}"
 VOLUME_NAME="${RESOURCE_PREFIX}-data"
 DB_CONTAINER="${RESOURCE_PREFIX}-spacetime"
 APP_CONTAINER="${RESOURCE_PREFIX}-admin"
+STALWART_CONTAINER="${RESOURCE_PREFIX}-stalwart"
+BULWARK_CONTAINER="${RESOURCE_PREFIX}-bulwark"
+STALWART_CONFIG_VOLUME="${RESOURCE_PREFIX}-stalwart-config"
+STALWART_DATA_VOLUME="${RESOURCE_PREFIX}-stalwart-data"
+BULWARK_VOLUME="${RESOURCE_PREFIX}-bulwark-data"
+MAIL_NETWORK="${DEMO_NETWORK:-${RESOURCE_PREFIX}-mail}"
+STALWART_INTERNAL_URL="http://${STALWART_NETWORK_ALIAS}:8080"
+STALWART_PUBLIC_URL="http://127.0.0.1:${STALWART_PORT}"
+BULWARK_ORIGIN="http://127.0.0.1:${BULWARK_PORT}"
 TOOL_IMAGE="${PROJECT}-tools:${REPO_HASH}-${INSTANCE_KEY}"
 APP_IMAGE="${PROJECT}-admin:${REPO_HASH}-${INSTANCE_KEY}"
 
-network_args=()
-if [[ -n "$DEMO_NETWORK" ]]; then
-    network_args+=(--network "$DEMO_NETWORK")
-    if [[ -n "$COMMUNICATION_NETWORK_ALIAS" ]]; then
-        network_args+=(--network-alias "$COMMUNICATION_NETWORK_ALIAS")
-    fi
+network_args=(--network "$MAIL_NETWORK")
+if [[ -n "$COMMUNICATION_NETWORK_ALIAS" ]]; then
+    network_args+=(--network-alias "$COMMUNICATION_NETWORK_ALIAS")
 fi
 
 build_tool_image() {
@@ -110,9 +122,8 @@ build_images() {
 }
 
 ensure_demo_network() {
-    [[ -z "$DEMO_NETWORK" ]] && return
-    if ! "$ENGINE" network inspect "$DEMO_NETWORK" >/dev/null 2>&1; then
-        "$ENGINE" network create "$DEMO_NETWORK" >/dev/null
+    if ! "$ENGINE" network inspect "$MAIL_NETWORK" >/dev/null 2>&1; then
+        "$ENGINE" network create "$MAIL_NETWORK" >/dev/null
     fi
 }
 
@@ -128,6 +139,8 @@ remove_container() {
 }
 
 stop_services() {
+    remove_container "$BULWARK_CONTAINER"
+    remove_container "$STALWART_CONTAINER"
     remove_container "$APP_CONTAINER"
     remove_container "$DB_CONTAINER"
 }
@@ -136,10 +149,15 @@ run_instance_tool() {
     "$ENGINE" run --rm \
         --network "container:${DB_CONTAINER}" \
         --volume "${VOLUME_NAME}:/demo-data" \
+        --volume "${STALWART_CONFIG_VOLUME}:/stalwart-etc" \
         --env APP_PROFILE=demo-container \
         --env SPACETIME_ROOT_DIR=/opt/spacetime \
         --env SPACETIME_CONFIG_PATH=/demo-data/cli.toml \
         --env SPACETIME_SERVER="$SPACETIME_SERVER" \
+        --env COMMUNICATION_NETWORK_ALIAS="$COMMUNICATION_NETWORK_ALIAS" \
+        --env STALWART_INTERNAL_URL="$STALWART_INTERNAL_URL" \
+        --env STALWART_PUBLIC_URL="$STALWART_PUBLIC_URL" \
+        --env BULWARK_ORIGIN="$BULWARK_ORIGIN" \
         --workdir /workspace \
         "$TOOL_IMAGE" "$@"
 }
@@ -170,14 +188,83 @@ wait_for_admin() {
     return 1
 }
 
+wait_for_stalwart() {
+    if run_instance_tool python3 scripts/demo_mail_setup.py wait; then
+        return
+    fi
+    printf 'Stalwart did not become ready; recent logs follow.\n' >&2
+    "$ENGINE" logs "$STALWART_CONTAINER" >&2 || true
+    return 1
+}
+
+wait_for_bulwark() {
+    local attempt
+    for attempt in $(seq 1 60); do
+        if run_instance_tool curl --fail --silent --show-error \
+            "http://${BULWARK_NETWORK_ALIAS}:3000/api/health" >/dev/null 2>&1; then
+            return
+        fi
+        sleep 1
+    done
+    printf 'Bulwark did not become ready; recent logs follow.\n' >&2
+    "$ENGINE" logs "$BULWARK_CONTAINER" >&2 || true
+    return 1
+}
+
+run_stalwart() {
+    local recovery_password="${1:-}"
+    local recovery_args=()
+    if [[ -n "$recovery_password" ]]; then
+        recovery_args+=(--env "STALWART_RECOVERY_ADMIN=admin:${recovery_password}")
+    fi
+
+    "$ENGINE" run --detach --init \
+        --name "$STALWART_CONTAINER" \
+        --label "org.solawis.demo.instance=$INSTANCE_KEY" \
+        --network "$MAIL_NETWORK" \
+        --network-alias "$STALWART_NETWORK_ALIAS" \
+        --publish "127.0.0.1:${STALWART_PORT}:8080" \
+        --volume "${STALWART_CONFIG_VOLUME}:/etc/stalwart" \
+        --volume "${STALWART_DATA_VOLUME}:/var/lib/stalwart" \
+        --env "STALWART_PUBLIC_URL=${STALWART_PUBLIC_URL}" \
+        "${recovery_args[@]}" \
+        "$STALWART_IMAGE" >/dev/null
+}
+
+start_bulwark() {
+    "$ENGINE" run --detach --init \
+        --name "$BULWARK_CONTAINER" \
+        --label "org.solawis.demo.instance=$INSTANCE_KEY" \
+        --network "$MAIL_NETWORK" \
+        --network-alias "$BULWARK_NETWORK_ALIAS" \
+        --publish "127.0.0.1:${BULWARK_PORT}:3000" \
+        --volume "${BULWARK_VOLUME}:/app/data" \
+        --env HOSTNAME=0.0.0.0 \
+        --env PORT=3000 \
+        --env "JMAP_SERVER_URL=${STALWART_PUBLIC_URL}" \
+        --env "JMAP_INTERNAL_SERVER_URL=${STALWART_INTERNAL_URL}" \
+        --env NO_THIRD_PARTY_TRAFFIC=true \
+        --env BULWARK_TELEMETRY=off \
+        --env BULWARK_LICENSE_SYNC=off \
+        "$BULWARK_IMAGE" >/dev/null
+}
+
 start_services() {
+    local bootstrap_needed recovery_password=""
     ensure_demo_network
     stop_services
     build_images
-    printf 'Pulling %s\n' "$SPACETIME_IMAGE"
+    printf 'Pulling %s, %s, and %s\n' "$SPACETIME_IMAGE" "$STALWART_IMAGE" "$BULWARK_IMAGE"
     "$ENGINE" pull "$SPACETIME_IMAGE"
+    "$ENGINE" pull "$STALWART_IMAGE"
+    "$ENGINE" pull "$BULWARK_IMAGE"
 
     printf 'Persistent data volume: %s\n' "$VOLUME_NAME"
+    "$ENGINE" volume create "$VOLUME_NAME" >/dev/null
+    "$ENGINE" volume create "$STALWART_CONFIG_VOLUME" >/dev/null
+    "$ENGINE" volume create "$STALWART_DATA_VOLUME" >/dev/null
+    "$ENGINE" volume create "$BULWARK_VOLUME" >/dev/null
+
     "$ENGINE" run --detach \
         --name "$DB_CONTAINER" \
         --label "org.solawis.demo.instance=$INSTANCE_KEY" \
@@ -207,23 +294,59 @@ start_services() {
         "$APP_IMAGE" >/dev/null
     wait_for_admin
 
+    bootstrap_needed="$(run_instance_tool python3 scripts/demo_mail_setup.py needs-bootstrap)"
+    if [[ "$bootstrap_needed" == true ]]; then
+        recovery_password="$(run_instance_tool python3 scripts/demo_mail_setup.py recovery-password)"
+    fi
+    run_stalwart "$recovery_password"
+    wait_for_stalwart
+    if [[ "$bootstrap_needed" == true ]]; then
+        printf 'Initializing Stalwart automatically for demo.test.\n'
+        run_instance_tool python3 scripts/demo_mail_setup.py bootstrap
+        remove_container "$STALWART_CONTAINER"
+        run_stalwart
+        wait_for_stalwart
+    fi
+    run_instance_tool python3 scripts/demo_mail_setup.py configure
+    run_instance_tool python3 scripts/demo_mail_setup.py configure-spacetime
+
+    start_bulwark
+    wait_for_bulwark
+
     printf '\nKommunikationszentrum demo environment is running.\n'
     printf 'Admin UI:       http://127.0.0.1:8080/\n'
     printf 'SpacetimeDB:    http://127.0.0.1:3000/\n'
+    printf 'Stalwart:       %s/\n' "$STALWART_PUBLIC_URL"
+    printf 'Bulwark:        %s/\n' "$BULWARK_ORIGIN"
     printf 'SolaWi network: %s (alias: %s)\n' "${DEMO_NETWORK:-disabled}" "$SOLAWIS_NETWORK_ALIAS"
-    printf 'Database alias: %s\n' "${COMMUNICATION_NETWORK_ALIAS:-disabled}"
+    printf 'Mail network:   %s\n' "$MAIL_NETWORK"
     printf 'Stop containers with: ./run-demo.sh down\n'
-    printf 'Data remains in volume %s until reset/remove.\n' "$VOLUME_NAME"
+    printf 'Data remains in %s and the mail volumes until reset/remove.\n' "$VOLUME_NAME"
 }
 
 remove_volume() {
-    local volumes
-    volumes="$("$ENGINE" volume ls --quiet --filter "name=${VOLUME_NAME}")"
-    if printf '%s\n' "$volumes" | grep -Fxq "$VOLUME_NAME"; then
-        "$ENGINE" volume rm "$VOLUME_NAME"
-        printf 'Removed database and CLI state volume: %s\n' "$VOLUME_NAME"
-    else
-        printf 'No data volume exists for this instance: %s\n' "$VOLUME_NAME"
+    local volume
+    local volumes=(
+        "$VOLUME_NAME"
+        "$STALWART_CONFIG_VOLUME"
+        "$STALWART_DATA_VOLUME"
+        "$BULWARK_VOLUME"
+    )
+    for volume in "${volumes[@]}"; do
+        if "$ENGINE" volume inspect "$volume" >/dev/null 2>&1; then
+            "$ENGINE" volume rm "$volume"
+            printf 'Removed demo data volume: %s\n' "$volume"
+        else
+            printf 'No data volume exists for this instance: %s\n' "$volume"
+        fi
+    done
+}
+
+remove_private_network() {
+    [[ -n "$DEMO_NETWORK" ]] && return
+    if "$ENGINE" network inspect "$MAIL_NETWORK" >/dev/null 2>&1; then
+        "$ENGINE" network rm "$MAIL_NETWORK" >/dev/null
+        printf 'Removed private mail network: %s\n' "$MAIL_NETWORK"
     fi
 }
 
@@ -232,23 +355,30 @@ usage() {
 Usage: ./run-demo.sh [command]
 
 Commands:
-  up                  Build, pull SpacetimeDB latest, publish, and start both services
-  down                Stop this instance; keep its persistent data volume
-  reset               Delete this instance's volume and start it again
-  remove [instance]   Stop and remove this instance's data volume
+  up                  Build, provision, and start the local demo services
+  down                Stop this instance; keep its persistent data volumes
+  reset               Delete this instance's demo volumes and start it again
+  remove [instance]   Stop and remove this instance's demo data volumes
   volumes             List this checkout's data volumes
   build               Build the tooling and Admin images without starting services
   test                Run cargo test -p spacetime-module in a disposable container
   create-sync-token   Register and show a one-time sync-user token for SolaWi
-  logs [db|admin]     Show logs for the selected service (default: db)
+  logs [db|admin|stalwart|bulwark]
+                      Show logs for the selected service (default: db)
   help                Show this help
 
 Environment:
   CONTAINER_ENGINE             Override engine selection (docker or podman)
   DEMO_INSTANCE                Use a separate persistent instance name
-  DEMO_NETWORK                 Shared network (default: solawis-kommunikation-demo; empty disables it)
+  DEMO_NETWORK                 Shared SolaWi/KZ network (default: solawis-kommunikation-demo)
   COMMUNICATION_NETWORK_ALIAS  DNS alias for this service (default: kommunikationszentrum)
   SOLAWIS_NETWORK_ALIAS        Django container DNS name for the OIDC proxy (default: solawispielplatz)
+  STALWART_IMAGE               Mail server image (default: stalwartlabs/stalwart:v1)
+  BULWARK_IMAGE                Webmail image (default: ghcr.io/bulwarkmail/webmail:1)
+  STALWART_PORT                Loopback admin/JMAP port (default: 8093)
+  BULWARK_PORT                 Loopback webmail port (default: 8180)
+  STALWART_NETWORK_ALIAS       Container DNS name (default: stalwart)
+  BULWARK_NETWORK_ALIAS        Container DNS name (default: bulwark)
   SPACETIME_IMAGE              Server image to pull (default: clockworklabs/spacetime:latest)
 EOF
 }
@@ -259,7 +389,7 @@ case "$COMMAND" in
         ;;
     down)
         stop_services
-        printf 'Stopped this instance; data remains in %s.\n' "$VOLUME_NAME"
+        printf 'Stopped this instance; database, Stalwart, and Bulwark data volumes are retained.\n'
         ;;
     reset)
         stop_services
@@ -269,6 +399,7 @@ case "$COMMAND" in
     remove)
         stop_services
         remove_volume
+        remove_private_network
         ;;
     volumes)
         "$ENGINE" volume ls --filter "name=${PROJECT}-${REPO_HASH}-"
@@ -294,7 +425,9 @@ case "$COMMAND" in
         case "$service" in
             db) "$ENGINE" logs --follow "$DB_CONTAINER" ;;
             admin) "$ENGINE" logs --follow "$APP_CONTAINER" ;;
-            *) printf 'logs expects db or admin.\n' >&2; exit 2 ;;
+            stalwart) "$ENGINE" logs --follow "$STALWART_CONTAINER" ;;
+            bulwark) "$ENGINE" logs --follow "$BULWARK_CONTAINER" ;;
+            *) printf 'logs expects db, admin, stalwart, or bulwark.\n' >&2; exit 2 ;;
         esac
         ;;
     help|-h|--help)

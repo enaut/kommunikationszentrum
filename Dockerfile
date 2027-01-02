@@ -29,6 +29,7 @@ COPY profiles/demo-container/ ./profiles/demo-container/
 COPY scripts/publish_spacetime.py ./scripts/publish_spacetime.py
 COPY scripts/login_local_spacetime.py ./scripts/login_local_spacetime.py
 COPY scripts/create_sync_token.sh ./scripts/create_sync_token.sh
+COPY scripts/demo_mail_setup.py ./scripts/demo_mail_setup.py
 RUN APP_PROFILE=demo-container dx build --platform web --release --package admin \
     && APP_PROFILE=demo-container spacetime --root-dir=/opt/spacetime build --module-path server
 
