@@ -65,13 +65,45 @@ COMMAND="${1:-up}"
 if [[ $# -gt 0 ]]; then
     shift
 fi
-if [[ "$COMMAND" == "remove" && $# -gt 1 ]]; then
+SOLAWIS_DIR="${SOLAWIS_DIR:-}"
+COMMAND_ARGS=()
+case "$COMMAND" in
+    up|run|down|reset|remove)
+        while [[ $# -gt 0 ]]; do
+            case "$1" in
+                --solawis-dir)
+                    if [[ $# -lt 2 || -z "$2" ]]; then
+                        printf '%s\n' '--solawis-dir requires a directory path.' >&2
+                        exit 2
+                    fi
+                    SOLAWIS_DIR="$2"
+                    shift 2
+                    ;;
+                --solawis-dir=*)
+                    SOLAWIS_DIR="${1#*=}"
+                    if [[ -z "$SOLAWIS_DIR" ]]; then
+                        printf '%s\n' '--solawis-dir requires a directory path.' >&2
+                        exit 2
+                    fi
+                    shift
+                    ;;
+                *)
+                    COMMAND_ARGS+=("$1")
+                    shift
+                    ;;
+            esac
+        done
+        ;;
+    *)
+        COMMAND_ARGS=("$@")
+        ;;
+esac
+if [[ "$COMMAND" == "remove" && ${#COMMAND_ARGS[@]} -gt 1 ]]; then
     printf 'remove accepts at most one instance name.\n' >&2
     exit 2
 fi
-if [[ "$COMMAND" == "remove" && $# -eq 1 ]]; then
-    RAW_INSTANCE="$1"
-    shift
+if [[ "$COMMAND" == "remove" && ${#COMMAND_ARGS[@]} -eq 1 ]]; then
+    RAW_INSTANCE="${COMMAND_ARGS[0]}"
 else
     RAW_INSTANCE="${DEMO_INSTANCE:-$BRANCH}"
 fi
@@ -84,6 +116,20 @@ INSTANCE_HASH="$(printf '%s' "$RAW_INSTANCE" | sha256sum | cut -c1-6)"
 INSTANCE_KEY="${INSTANCE}-${INSTANCE_HASH}"
 REPO_HASH="$(printf '%s' "$ROOT_DIR" | sha256sum | cut -c1-8)"
 RESOURCE_PREFIX="${PROJECT}-${REPO_HASH}-${INSTANCE_KEY}"
+STATE_HOME="${XDG_STATE_HOME:-}"
+if [[ -z "$STATE_HOME" ]]; then
+    if [[ -z "${HOME:-}" ]]; then
+        printf 'Set HOME or XDG_STATE_HOME to store the local sync token securely.\n' >&2
+        exit 1
+    fi
+    STATE_HOME="$HOME/.local/state"
+fi
+if [[ "$STATE_HOME" != /* ]]; then
+    printf 'XDG_STATE_HOME must be an absolute path when set.\n' >&2
+    exit 1
+fi
+SYNC_TOKEN_DIR="${STATE_HOME}/kommunikation-demo/${REPO_HASH}/${INSTANCE_KEY}"
+SYNC_TOKEN_FILE="${SYNC_TOKEN_DIR}/solawis-sync-token"
 VOLUME_NAME="${RESOURCE_PREFIX}-data"
 DB_CONTAINER="${RESOURCE_PREFIX}-spacetime"
 APP_CONTAINER="${RESOURCE_PREFIX}-admin"
@@ -185,6 +231,50 @@ run_instance_tool() {
         --env BULWARK_ORIGIN="$BULWARK_ORIGIN" \
         --workdir /workspace \
         "$TOOL_IMAGE" "$@"
+}
+
+ensure_sync_token() {
+    local token temporary_file
+    umask 077
+    mkdir -p "$SYNC_TOKEN_DIR"
+    chmod 700 "$SYNC_TOKEN_DIR"
+
+    if [[ -f "$SYNC_TOKEN_FILE" && ! -L "$SYNC_TOKEN_FILE" ]]; then
+        chmod 600 "$SYNC_TOKEN_FILE"
+        token="$(cat "$SYNC_TOKEN_FILE")"
+        if [[ "$token" =~ ^[[:xdigit:]]{64}$ ]]; then
+            printf '%s' "$token"
+            return
+        fi
+    fi
+
+    temporary_file="$(mktemp "${SYNC_TOKEN_FILE}.XXXXXX")"
+    if ! run_instance_tool python3 scripts/create_sync_token.py --raw >"$temporary_file"; then
+        rm -f -- "$temporary_file"
+        return 1
+    fi
+    token="$(cat "$temporary_file")"
+    if [[ ! "$token" =~ ^[[:xdigit:]]{64}$ ]]; then
+        rm -f -- "$temporary_file"
+        printf 'SpacetimeDB returned an invalid sync token; it was not saved.\n' >&2
+        return 1
+    fi
+    chmod 600 "$temporary_file"
+    mv -f -- "$temporary_file" "$SYNC_TOKEN_FILE"
+    printf '%s' "$token"
+}
+
+remove_sync_token() {
+    rm -f -- "$SYNC_TOKEN_FILE"
+    rmdir "$SYNC_TOKEN_DIR" 2>/dev/null || true
+}
+
+require_solawis_path_for_token_state() {
+    if [[ -e "$SYNC_TOKEN_FILE" && -z "$SOLAWIS_DIR" ]]; then
+        printf 'This instance has SolaWi sync state; pass --solawis-dir PATH to reset or remove both sides safely.\n' >&2
+        return 2
+    fi
+    return 0
 }
 
 wait_for_database() {
@@ -416,8 +506,100 @@ start_services() {
     printf 'Stalwart TLS:          self-signed certificate for localhost; accept the browser warning\n'
     printf 'SolaWi network: %s (alias: %s)\n' "${DEMO_NETWORK:-disabled}" "$SOLAWIS_NETWORK_ALIAS"
     printf 'Mail network:   %s\n' "$MAIL_NETWORK"
-    printf 'Stop containers with: ./run-demo.sh down\n'
+    if [[ -z "$SOLAWIS_DIR" ]]; then
+        printf 'Stop containers with: ./run-demo.sh down\n'
+    fi
     printf 'Data remains in %s and the mail volumes until reset/remove.\n' "$VOLUME_NAME"
+}
+
+validate_solawis_dir() {
+    if [[ -z "$SOLAWIS_DIR" ]]; then
+        printf 'The coordinated demo requires --solawis-dir /path/to/solawispielplatz.\n' >&2
+        return 2
+    fi
+    if [[ ! -x "$SOLAWIS_DIR/run-demo.sh" ]]; then
+        printf 'SolaWi demo helper not found or not executable: %s/run-demo.sh\n' "$SOLAWIS_DIR" >&2
+        return 1
+    fi
+    SOLAWIS_DIR="$(cd "$SOLAWIS_DIR" && pwd)"
+    if [[ -z "$DEMO_NETWORK" ]]; then
+        printf 'Coordinated startup requires a shared DEMO_NETWORK.\n' >&2
+        return 2
+    fi
+}
+
+run_solawis_demo() {
+    local command="$1"
+    local token="${2:-}"
+    local route_base="http://${COMMUNICATION_NETWORK_ALIAS}:3000/v1/database/${MODULE_NAME}/route"
+    local arguments=("$command")
+    if [[ "$command" == up || "$command" == reset ]]; then
+        arguments+=(--detach)
+    fi
+    (
+        cd "$SOLAWIS_DIR"
+        export CONTAINER_ENGINE="$ENGINE"
+        export DEMO_INSTANCE="$RAW_INSTANCE"
+        export DEMO_NETWORK
+        export DEMO_NETWORK_ALIAS="$SOLAWIS_NETWORK_ALIAS"
+        if [[ "$command" == up || "$command" == reset ]]; then
+            export SPACETIME_SYNC_ENABLED=true
+            export SPACETIME_WEBHOOK_TOKEN="$token"
+            export SPACETIME_SYNC_URL="${route_base}/user-sync"
+            export SPACETIME_TOPIC_SYNC_URL="${route_base}/topic-sync"
+            export SPACETIME_TOPIC_STATUS_URL="${route_base}/topic-status"
+        fi
+        ./run-demo.sh "${arguments[@]}"
+    )
+}
+
+start_coordinated_demo() {
+    local token
+    validate_solawis_dir
+    run_solawis_demo down
+    start_services
+    token="$(ensure_sync_token)"
+    printf 'Starting SolaWi from checkout: %s\n' "$SOLAWIS_DIR"
+    run_solawis_demo up "$token"
+    printf 'Synchronizing existing active SolaWi users with Kommunikationszentrum...\n'
+    run_solawis_demo sync-users
+    printf '\nThe complete local demo is running; active SolaWi users are synchronized.\n'
+    printf 'SolaWi: http://127.0.0.1:%s/\n' "${DEMO_PORT:-8000}"
+    printf 'Stop both stacks with: ./run-demo.sh down --solawis-dir %s\n' "$SOLAWIS_DIR"
+}
+
+stop_coordinated_demo() {
+    validate_solawis_dir
+    run_solawis_demo down
+    stop_services
+    printf 'Stopped both demo stacks; their data and sync token are retained.\n'
+}
+
+reset_coordinated_demo() {
+    local token
+    validate_solawis_dir
+    run_solawis_demo down
+    stop_services
+    remove_volume
+    remove_sync_token
+    start_services
+    token="$(ensure_sync_token)"
+    printf 'Starting SolaWi from checkout: %s\n' "$SOLAWIS_DIR"
+    run_solawis_demo reset "$token"
+    printf 'Synchronizing existing active SolaWi users with Kommunikationszentrum...\n'
+    run_solawis_demo sync-users
+    printf '\nReset and restarted both demo stacks with a new sync token.\n'
+}
+
+remove_coordinated_demo() {
+    validate_solawis_dir
+    run_solawis_demo down
+    run_solawis_demo remove
+    stop_services
+    remove_volume
+    remove_sync_token
+    remove_private_network
+    printf 'Removed both demo stacks and the local sync token.\n'
 }
 
 remove_volume() {
@@ -449,22 +631,26 @@ remove_private_network() {
 
 usage() {
     cat <<EOF
-Usage: ./run-demo.sh [command]
+Usage: ./run-demo.sh [command] [--solawis-dir PATH]
 
 Commands:
-  up                  Build, provision, and start the local demo services
-  down                Stop this instance; keep its persistent data volumes
-  reset               Delete this instance's demo data before starting fresh
-  remove [instance]   Stop and remove this instance's data volumes
+  up                  Build and start the local demo; pass --solawis-dir to start both stacks
+  down                Stop this instance; pass --solawis-dir to stop both stacks
+  reset               Reset this instance; pass --solawis-dir to reset both stacks
+  remove [instance]   Remove this instance; pass --solawis-dir to remove both stacks
   volumes             List this checkout's data volumes
   build               Build the tooling, Admin, and patched SpacetimeDB images
   test                Run cargo test -p spacetime-module in a disposable container
-  create-sync-token   Register and show a one-time sync-user token for SolaWi
+  create-sync-token   Register or reuse the local sync token and display it
   logs [db|admin|stalwart|bulwark]
                       Show logs for the selected service (default: db)
   help                Show this help
 
+Options:
+  --solawis-dir PATH   SolaWi checkout to include in coordinated up/down/reset/remove
+
 Environment:
+  SOLAWIS_DIR                  SolaWi checkout path (same as --solawis-dir)
   CONTAINER_ENGINE             Override engine selection (docker or podman)
   DEMO_INSTANCE                Use a separate persistent instance name
   DEMO_NETWORK                 Shared SolaWi/KZ network (default: solawis-kommunikation-demo)
@@ -484,21 +670,53 @@ EOF
 
 case "$COMMAND" in
     up|run)
-        start_services
+        if [[ ${#COMMAND_ARGS[@]} -gt 0 ]]; then
+            printf 'up accepts only --solawis-dir PATH.\n' >&2
+            exit 2
+        fi
+        if [[ -n "$SOLAWIS_DIR" ]]; then
+            start_coordinated_demo
+        else
+            start_services
+        fi
         ;;
     down)
-        stop_services
-        printf 'Stopped this instance; demo data volumes are retained.\n'
+        if [[ ${#COMMAND_ARGS[@]} -gt 0 ]]; then
+            printf 'down accepts only --solawis-dir PATH.\n' >&2
+            exit 2
+        fi
+        if [[ -n "$SOLAWIS_DIR" ]]; then
+            stop_coordinated_demo
+        else
+            stop_services
+            printf 'Stopped this instance; demo data volumes are retained.\n'
+        fi
         ;;
     reset)
-        stop_services
-        remove_volume
-        start_services
+        if [[ ${#COMMAND_ARGS[@]} -gt 0 ]]; then
+            printf 'reset accepts only --solawis-dir PATH.\n' >&2
+            exit 2
+        fi
+        if [[ -n "$SOLAWIS_DIR" ]]; then
+            reset_coordinated_demo
+        else
+            require_solawis_path_for_token_state
+            stop_services
+            remove_volume
+            remove_sync_token
+            start_services
+        fi
         ;;
     remove)
-        stop_services
-        remove_volume
-        remove_private_network
+        if [[ -n "$SOLAWIS_DIR" ]]; then
+            remove_coordinated_demo
+        else
+            require_solawis_path_for_token_state
+            stop_services
+            remove_volume
+            remove_sync_token
+            remove_private_network
+        fi
         ;;
     volumes)
         "$ENGINE" volume ls --filter "name=${PROJECT}-${REPO_HASH}-"
@@ -517,7 +735,9 @@ case "$COMMAND" in
             exit 1
         fi
         build_tool_image
-        run_instance_tool sh scripts/create_sync_token.sh
+        printf 'SolaWi sync token (also saved with mode 0600 under %s):\n' "$SYNC_TOKEN_FILE"
+        ensure_sync_token
+        printf '\n'
         ;;
     logs)
         service="${1:-db}"
